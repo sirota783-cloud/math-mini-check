@@ -286,8 +286,21 @@ th{background:#edf7f9;color:#28596c}
 .image-wrap{position:relative;display:block;width:fit-content;max-width:100%;margin:0 auto}
 .page-label{margin-bottom:8px;font-weight:800}
 
-.error-marker{position:absolute;z-index:2;box-sizing:border-box;border:0;border-bottom:5px solid #d40000;background:transparent;pointer-events:none}
-.error-marker span{position:absolute;right:0;bottom:5px;max-width:260px;padding:3px 6px;color:#fff;background:#d40000;border-radius:4px 4px 0 0;font-size:13px;font-weight:bold;line-height:1.2;white-space:nowrap}
+.submission-page-content{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start;direction:ltr}
+.submission-page-content.has-error-notes{grid-template-columns:minmax(0,1fr) minmax(160px,220px)}
+.submission-page-content .image-wrap{min-width:0}
+.page-error-notes{direction:rtl;min-width:0;padding:12px;border:1px solid #efd4d4;border-radius:10px;background:#fffafa;line-height:1.5}
+.page-error-notes[hidden]{display:none}
+.page-error-notes h4{margin:0 0 8px;color:#9a2020;font-size:15px}
+.page-error-notes ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.page-error-notes button{display:flex;gap:8px;align-items:flex-start;justify-content:flex-start;text-align:right;padding:4px 3px;width:100%;min-height:0;color:var(--ink);background:transparent;border:0;border-radius:5px;box-shadow:none;font-size:14px;font-weight:normal;line-height:1.5;overflow-wrap:anywhere}
+.page-error-notes button:hover,.page-error-notes button:focus-visible{background:#fce8e8;outline:1px solid #b91c1c}
+.error-marker-index{display:inline-flex;flex:0 0 auto;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 3px;background:#fff;color:#b91c1c;border:1px solid #b91c1c;border-radius:9px;font:700 11px/1 Arial,sans-serif;direction:ltr;box-sizing:border-box}
+.error-marker{position:absolute;z-index:2;box-sizing:content-box;border:0;border-bottom:2px solid #c92323;background:transparent;pointer-events:none;transform:translateY(3px)}
+.error-marker.marker-highlight{border-bottom-width:3px;border-bottom-color:#a40000}
+@media(max-width:800px){
+  .submission-page-content.has-error-notes{grid-template-columns:minmax(0,1fr)}
+}
 
 [contenteditable="true"]{border-radius:12px!important;border-color:#bfd0da!important;background:#fff}
 
@@ -1640,14 +1653,20 @@ function showSubmission(
             עמוד ${index + 1}
           </div>
 
-          <div
-            class="image-wrap"
-            id="pageImageWrap${index + 1}">
-            <img
-              crossorigin="anonymous"
-              src="${escapeHtml(url)}"
-              alt="עמוד ${index + 1}"
-            >
+          <div class="submission-page-content">
+            <div
+              class="image-wrap"
+              id="pageImageWrap${index + 1}">
+              <img
+                crossorigin="anonymous"
+                src="${escapeHtml(url)}"
+                alt="עמוד ${index + 1}"
+              >
+            </div>
+            <aside class="page-error-notes" hidden>
+              <h4>הערות לבדיקה</h4>
+              <ol></ol>
+            </aside>
           </div>
 
         </div>
@@ -2320,45 +2339,65 @@ async function alignErrorMarkersToInk(errors) {
 
 function renderErrorMarkers(errors) {
 
-  document.querySelectorAll(
-    ".error-marker"
-  ).forEach(marker => marker.remove());
+  document.querySelectorAll(".error-marker").forEach(marker => marker.remove());
+  document.querySelectorAll(".page-error-notes").forEach(notes => {
+    notes.hidden = true;
+    notes.querySelector("ol").replaceChildren();
+    notes.parentElement.classList.remove("has-error-notes");
+  });
 
-  for (const error of errors) {
+  const ordered = normalizeErrorMarkers(errors)
+    .sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x);
+  const pageCounts = new Map();
 
-    const page = Math.trunc(Number(error.page));
-    const wrap = document.getElementById(
-      "pageImageWrap" + page
-    );
+  for (const error of ordered) {
 
+    const wrap = document.getElementById("pageImageWrap" + error.page);
     if (!wrap) continue;
 
-    const values = [
-      Number(error.x),
-      Number(error.y),
-      Number(error.width),
-      Number(error.height)
-    ];
+    const left = Math.max(0, Math.min(100, error.x));
+    const top = Math.max(0, Math.min(100, error.y));
+    const right = Math.max(0, Math.min(100, error.x + error.width));
+    const bottom = Math.max(0, Math.min(100, error.y + error.height));
+    if (right <= left || bottom <= top) continue;
 
-    if (!values.every(Number.isFinite)) continue;
-
-    const [x, y, width, height] = values;
-    if (width <= 0 || height <= 0) continue;
-
+    const number = (pageCounts.get(error.page) || 0) + 1;
+    pageCounts.set(error.page, number);
     const marker = document.createElement("div");
     marker.className = "error-marker";
-    marker.style.left = Math.max(0, Math.min(100, x)) + "%";
-    marker.style.top = Math.max(0, Math.min(100, y)) + "%";
-    marker.style.width = Math.max(0, Math.min(width, 100 - x)) + "%";
-    marker.style.height = Math.max(0, Math.min(height, 100 - y)) + "%";
+    marker.style.left = left + "%";
+    marker.style.top = bottom + "%";
+    marker.style.width = (right - left) + "%";
+    marker.style.height = "0";
+    marker.setAttribute("aria-hidden", "true");
 
-    const label = document.createElement("span");
-    label.textContent = String(error.label || "טעות");
-    marker.appendChild(label);
     wrap.appendChild(marker);
+
+    const notes = wrap.parentElement.querySelector(".page-error-notes");
+    if (!notes) continue;
+    const item = document.createElement("li");
+    const note = document.createElement("button");
+    note.type = "button";
+
+    const noteNumber = document.createElement("span");
+    noteNumber.className = "error-marker-index";
+    noteNumber.textContent = String(number);
+    const noteText = document.createElement("span");
+    noteText.textContent = error.label || "טעות";
+    note.append(noteNumber, noteText);
+    note.addEventListener("click", () => {
+      document.querySelectorAll(".marker-highlight").forEach(active => {
+        active.classList.remove("marker-highlight");
+      });
+      marker.classList.add("marker-highlight");
+      marker.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+    });
+    item.appendChild(note);
+    notes.querySelector("ol").appendChild(item);
+    notes.hidden = false;
+    notes.parentElement.classList.add("has-error-notes");
   }
 }
-
 
 
 async function renderFeedbackContent(feedbackBox, feedbackText) {
