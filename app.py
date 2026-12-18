@@ -23,7 +23,7 @@ sb = create_client(
 
 TEACHER_KEY = os.environ["TEACHER_KEY"]
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
-OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5").strip()
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6.2-sol").strip()
 AUTO_GRADE_CONFIDENCE = float(os.environ.get("AUTO_GRADE_CONFIDENCE", "0.75"))
 AI_DAILY_LIMIT = max(1, int(os.environ.get("AI_DAILY_LIMIT", "60")))
 AI_ESTIMATED_COST_PER_CHECK = max(
