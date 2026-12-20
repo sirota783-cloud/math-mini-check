@@ -1763,6 +1763,99 @@ def teacher_students():
     return jsonify(error="Unknown action"), 400
 
 
+
+def parse_student_import(file_bytes):
+    """Parse a simple Excel roster. Names are not used or saved."""
+    import io
+    import re
+    import zipfile
+    from openpyxl import load_workbook
+
+    if not file_bytes or len(file_bytes) > 1024 * 1024:
+        raise ValueError("קובץ Excel חייב להיות קטן מ-1 MB")
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as archive:
+            entries = archive.infolist()
+            if len(entries) > 100 or sum(e.file_size for e in entries) > 8 * 1024 * 1024:
+                raise ValueError("קובץ Excel גדול מדי")
+        workbook = load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=False, keep_links=False)
+    except Exception:
+        raise ValueError("לא ניתן לקרוא את קובץ ה-XLSX")
+    try:
+        sheet = workbook.active
+        if sheet.max_row and sheet.max_row > 201:
+            raise ValueError("ניתן לייבא עד 200 תלמידים בכל קובץ")
+        if sheet.max_column and sheet.max_column > 20:
+            raise ValueError("יותר מדי עמודות בקובץ")
+        iterator = sheet.iter_rows(max_row=201, max_col=20)
+        headers = [str(c.value or "").strip().lower() for c in next(iterator)]
+        if headers.count("student_code") != 1 or headers.count("pin") != 1:
+            raise ValueError("נדרשות עמודות student_code ו-pin בשורה הראשונה")
+        ci, pi = headers.index("student_code"), headers.index("pin")
+        records, seen = [], set()
+        for idx, row in enumerate(iterator, 2):
+            code_cell, pin_cell = row[ci], row[pi]
+            if all(c.value is None for c in row):
+                continue
+            code = str(code_cell.value or "").strip()
+            pin = str(pin_cell.value or "").strip()
+            if code_cell.data_type == "f" or pin_cell.data_type == "f":
+                raise ValueError(f"שורה {idx}: אין להשתמש בנוסחאות")
+            if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{1,39}", code):
+                raise ValueError(f"שורה {idx}: קוד תלמיד לא תקין")
+            if not re.fullmatch(r"[0-9]{4,12}", pin):
+                raise ValueError(f"שורה {idx}: PIN חייב להכיל 4–12 ספרות")
+            if code in seen:
+                raise ValueError(f"שורה {idx}: קוד תלמיד כפול")
+            seen.add(code)
+            records.append({"student_code": code, "pin_hash": phash(code, pin), "active": True})
+        if not records:
+            raise ValueError("לא נמצאו תלמידים בקובץ")
+        return records
+    finally:
+        workbook.close()
+
+
+@app.post("/teacher/students/import.xlsx")
+def teacher_students_import():
+    password = request.form.get("teacher_password", "").strip()
+    if not teacher_password_ok(password):
+        return jsonify(error="Invalid teacher password"), 403
+    action = request.form.get("action", "")
+    if action not in {"preview", "import"}:
+        return jsonify(error="Unknown action"), 400
+    uploaded = request.files.get("file")
+    if not uploaded or not uploaded.filename.lower().endswith(".xlsx"):
+        return jsonify(error="יש לבחור קובץ XLSX"), 400
+    file_bytes = uploaded.read(1024 * 1024 + 1)
+    try:
+        records = parse_student_import(file_bytes)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except Exception:
+        return jsonify(error="לא ניתן לקרוא את הקובץ"), 400
+    try:
+        codes = [row["student_code"] for row in records]
+        existing = set()
+        for offset in range(0, len(codes), 50):
+            found = (sb.table("mini_check_student_access").select("student_code")
+                     .in_("student_code", codes[offset:offset + 50]).execute().data or [])
+            existing.update(row["student_code"] for row in found)
+        new = [row for row in records if row["student_code"] not in existing]
+        token = hashlib.sha256(file_bytes + b"\\0" + ",".join(sorted(existing)).encode()).hexdigest()
+        counts = {"total": len(records), "new_count": len(new), "existing_count": len(existing)}
+        if action == "preview":
+            return jsonify(**counts, preview_token=token)
+        if request.form.get("preview_token", "") != token:
+            return jsonify(error="הרשימה השתנתה. יש לבצע בדיקה מחדש"), 409
+        if new:
+            sb.table("mini_check_student_access").insert(new).execute()
+        return jsonify(**counts, registered=len(new), ok=True)
+    except Exception as exc:
+        print("Student import failed:", type(exc).__name__)
+        return jsonify(error="ייבוא תלמידים נכשל. בדקו את הרשימה לפני ניסיון נוסף"), 500
+
+
 @app.post("/teacher/file-url")
 def teacher_file_url():
     d = request.get_json(force=True)
