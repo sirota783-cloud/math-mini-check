@@ -29,7 +29,7 @@ AUTO_GRADE_CONFIDENCE = float(os.environ.get("AUTO_GRADE_CONFIDENCE", "0.75"))
 AI_DAILY_LIMIT = max(1, int(os.environ.get("AI_DAILY_LIMIT", "60")))
 AI_ESTIMATED_COST_PER_CHECK = max(
     0.0,
-    float(os.environ.get("AI_ESTIMATED_COST_PER_CHECK", "0.27"))
+    float(os.environ.get("AI_ESTIMATED_COST_PER_CHECK", "0.02"))
 )
 AI_LIMIT_TIMEZONE = os.environ.get(
     "AI_LIMIT_TIMEZONE",
