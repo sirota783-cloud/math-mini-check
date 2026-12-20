@@ -1,5 +1,6 @@
 import os
 import hashlib
+import math
 import uuid
 import json
 import base64
@@ -198,6 +199,84 @@ def response_output_text(payload):
     return "\n".join(chunks).strip()
 
 
+def submission_image_paths(raw):
+    """Use only image paths already stored in the authenticated DB row."""
+    if isinstance(raw, list):
+        items = raw
+    else:
+        try:
+            parsed = json.loads(str(raw or ""))
+            items = parsed if isinstance(parsed, list) else [parsed]
+        except (ValueError, TypeError):
+            items = [raw]
+    return [
+        v.strip() for v in items
+        if isinstance(v, str) and v.strip()
+        and os.path.splitext(v.strip())[1].lower() in {".jpg", ".jpeg", ".png"}
+    ]
+
+
+def normalize_review_markers(errors, page_count):
+    """Coordinates are percentages of the original image, not screen pixels."""
+    result = []
+    if not isinstance(errors, list):
+        return result
+    for error in errors[:100]:
+        if not isinstance(error, dict):
+            continue
+        try:
+            page = float(error["page"])
+            x, y, w, h = [float(error[key]) for key in ("x", "y", "width", "height")]
+            if not all(math.isfinite(v) for v in (page, x, y, w, h)):
+                continue
+            if not page.is_integer() or not 1 <= page <= page_count:
+                continue
+            if min(x, y) < 0 or w <= 0 or h <= 0 or x + w > 100.01 or y + h > 100.01:
+                continue
+            label = str(error.get("label") or "טעות").strip()[:200]
+            result.append({"page": int(page), "x": x, "y": y,
+                           "width": min(w, 100-x), "height": min(h, 100-y),
+                           "label": label})
+        except (KeyError, ValueError, TypeError, OverflowError):
+            continue
+    return result
+
+
+def review_marker_path(submission_id):
+    # Private storage sidecar; no student-controlled path and no DB migration.
+    digest = hashlib.sha256(str(submission_id).encode()).hexdigest()
+    return f"review-markers/{digest}.json"
+
+
+def store_review_markers(submission_id, errors, page_count):
+    payload = json.dumps({
+        "version": 1,
+        "errors": normalize_review_markers(errors, page_count)
+    }, ensure_ascii=False).encode("utf-8")
+    sb.storage.from_("mini-check-files").upload(
+        review_marker_path(submission_id), payload,
+        {"content-type": "application/json", "upsert": "true"}
+    )
+
+
+def read_review_markers(submission_id, page_count):
+    try:
+        raw = sb.storage.from_("mini-check-files").download(
+            review_marker_path(submission_id)
+        )
+        data = json.loads(raw)
+        return normalize_review_markers(data.get("errors"), page_count)
+    except Exception:
+        # Old submissions have no sidecar; their original images still open.
+        return None
+
+
+def no_cache_json(**kwargs):
+    response = jsonify(**kwargs)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def openai_grade(problem, rubric_text, image_bytes, exam_file=None):
     if not OPENAI_API_KEY:
         raise RuntimeError("OPENAI_API_KEY is not configured")
@@ -227,6 +306,7 @@ score: numeric score from 0 to 100,
 feedback: short feedback for the student in Hebrew,
 confidence: number from 0 to 1,
 needs_teacher: true or false,
+errors: an array of precise visible mathematical error locations, each with page (1-based student image index, excluding the official exam), x, y, width, height (all percentages 0–100 measured from the top-left of that image enclosing only the mistaken handwritten expression), and label (short explanation in Hebrew). Return [] when no location is clear; never guess coordinates or mark correct work,
 teacher_review_reason: a short, specific explanation in Hebrew when
 needs_teacher is true; otherwise an empty string.
 
@@ -323,6 +403,7 @@ should inspect.
         "confidence": confidence,
         "needs_teacher": needs_teacher,
         "teacher_review_reason": teacher_review_reason,
+        "errors": normalize_review_markers(result.get("errors"), len(image_bytes)),
     }
 def load_exam_file(quiz_key):
     """
@@ -504,6 +585,13 @@ def auto_grade_submission(
             "score": score,
             "feedback": feedback,
         }).eq("id", submission_id).execute()
+
+        if status == "graded":
+            try:
+                store_review_markers(submission_id, grade.get("errors"), len(images))
+            except Exception as marker_error:
+                # Annotation storage must never invalidate a correct grade.
+                print("REVIEW MARKER SAVE ERROR:", repr(marker_error), flush=True)
 
         log_ai_event(
             submission_id=submission_id,
@@ -1169,52 +1257,109 @@ def student_delete_submission():
 
 @app.post("/results")
 def results():
-    d = request.get_json(force=True)
-
-    code = d.get("student_code", "").strip()
-    pin = d.get("pin", "")
-
+    d = request.get_json(silent=True) or {}
+    code = str(d.get("student_code", "")).strip()
+    pin = str(d.get("pin", ""))
+    if not code or not pin:
+        return jsonify(error="חסרים קוד סטודנט או PIN"), 400
     try:
         if not student_access_ok(code, pin):
             return jsonify(error="קוד סטודנט או PIN אינם רשומים"), 403
-    except Exception as e:
-        print("STUDENT ACCESS ERROR:", e)
-        return jsonify(error="שגיאה באימות פרטי הסטודנט"), 500
-
-    p = phash(code, pin)
-
-    rows = (
-        sb.table("mini_check_submissions")
-        .select(
-            "quiz_id,"
-            "score,"
-            "feedback,"
-            "status,"
-            "created_at"
+        rows = (
+            sb.table("mini_check_submissions")
+            .select("id,quiz_id,score,feedback,status,created_at")
+            .eq("student_code", code)
+            .eq("pin_hash", phash(code, pin))
+            .order("created_at", desc=True)
+            .execute().data
         )
-        .eq("student_code", code)
-        .eq("pin_hash", p)
-        .order("created_at", desc=True)
-        .execute()
-        .data
-    )
+        public_rows = []
+        for row in rows:
+            parts = split_quiz_key(row.get("quiz_id"))
+            public_rows.append({
+                "submission_id": row.get("id"),
+                "course_id": parts["course_id"],
+                "group_id": parts["group_id"],
+                "quiz_id": parts["quiz_id"],
+                "score": row.get("score"),
+                "feedback": row.get("feedback"),
+                "status": row.get("status"),
+                "created_at": row.get("created_at"),
+            })
+        return no_cache_json(results=public_rows)
+    except Exception as e:
+        print("STUDENT RESULTS ERROR:", repr(e), flush=True)
+        return jsonify(error="שגיאה בקבלת התוצאות"), 500
 
-    public_rows = []
 
-    for row in rows:
-        parts = split_quiz_key(row.get("quiz_id"))
+@app.post("/student/work")
+def student_work():
+    d = request.get_json(silent=True) or {}
+    code = str(d.get("student_code", "")).strip()
+    pin = str(d.get("pin", ""))
+    submission_id = str(d.get("submission_id", "")).strip()
+    if not code or not pin or not submission_id:
+        return jsonify(error="חסרים פרטים לפתיחת העבודה"), 400
+    try:
+        if not student_access_ok(code, pin):
+            return jsonify(error="קוד סטודנט או PIN אינם רשומים"), 403
+        rows = (sb.table("mini_check_submissions")
+                .select("id,file_path,status")
+                .eq("id", submission_id)
+                .eq("student_code", code)
+                .eq("pin_hash", phash(code, pin))
+                .limit(1).execute().data)
+        if not rows:
+            # Same response for a missing or someone else's submission.
+            return jsonify(error="העבודה לא נמצאה"), 404
+        row = rows[0]
+        paths = submission_image_paths(row.get("file_path"))
+        if not paths:
+            return jsonify(error="לא נמצאו תמונות"), 404
+        urls = []
+        for path in paths:
+            signed = sb.storage.from_("mini-check-files").create_signed_url(path, 900)
+            url = signed.get("signedURL") or signed.get("signedUrl") or signed.get("signed_url")
+            if not url:
+                raise RuntimeError("Could not sign student image")
+            urls.append(url)
+        errors = (read_review_markers(row["id"], len(paths))
+                  if row.get("status") == "graded" else None)
+        return no_cache_json(signedUrls=urls, errors=errors or [],
+                             markers_available=errors is not None)
+    except Exception as e:
+        print("STUDENT WORK ERROR:", type(e).__name__, flush=True)
+        return jsonify(error="שגיאה בפתיחת העבודה. נסו שוב."), 500
 
-        public_rows.append({
-            "course_id": parts["course_id"],
-            "group_id": parts["group_id"],
-            "quiz_id": parts["quiz_id"],
-            "score": row.get("score"),
-            "feedback": row.get("feedback"),
-            "status": row.get("status"),
-            "created_at": row.get("created_at"),
-        })
 
-    return jsonify(results=public_rows)
+@app.post("/teacher/work-markers")
+def teacher_work_markers():
+    d = request.get_json(silent=True) or {}
+    if not teacher_password_ok(str(d.get("teacher_password", "")).strip()):
+        return jsonify(error="Invalid teacher password"), 403
+    submission_id = str(d.get("submission_id", "")).strip()
+    action = d.get("action", "read")
+    if not submission_id or action not in ("read", "save"):
+        return jsonify(error="Invalid request"), 400
+    if action == "save" and not isinstance(d.get("errors"), list):
+        return jsonify(error="Invalid markers"), 400
+    try:
+        rows = (sb.table("mini_check_submissions").select("id,file_path,status")
+                .eq("id", submission_id).limit(1).execute().data)
+        if not rows:
+            return jsonify(error="Submission not found"), 404
+        row = rows[0]
+        page_count = len(submission_image_paths(row.get("file_path")))
+        if action == "save":
+            if row.get("status") != "graded":
+                return jsonify(error="Save the grade first"), 409
+            store_review_markers(row["id"], d["errors"], page_count)
+            return no_cache_json(ok=True)
+        errors = read_review_markers(row["id"], page_count)
+        return no_cache_json(errors=errors or [], markers_available=errors is not None)
+    except Exception as e:
+        print("TEACHER WORK MARKERS ERROR:", type(e).__name__, flush=True)
+        return jsonify(error="Could not save or read annotations"), 500
 
 
 # ==========================================================
@@ -1714,6 +1859,7 @@ def teacher_manage_submissions():
         for item in items:
             if isinstance(item, str) and item.strip():
                 paths.add(item.strip())
+    paths.update(review_marker_path(row["id"]) for row in rows)
     warnings = []
     try:
         ordered = sorted(paths)
@@ -1735,3 +1881,4 @@ if __name__ == "__main__":
         host="0.0.0.0",
         port=int(os.environ.get("PORT", "10000"))
     )
+
