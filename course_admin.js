@@ -367,6 +367,88 @@
     };
   }
 
+
+  function insertStudentImport() {
+    const target = $("students_card");
+    if (!target || $("bulk_student_import")) return;
+    const panel = make("section", undefined, {
+      marginTop: "18px", padding: "15px",
+      border: "1px solid #d7e5ec", borderRadius: "12px"
+    });
+    panel.id = "bulk_student_import";
+    const file = make("input");
+    file.type = "file";
+    file.accept = ".xlsx";
+    file.setAttribute("aria-label", "קובץ Excel עם תלמידים");
+    const check = make("button", "בדיקת קובץ Excel");
+    const apply = make("button", "ייבוא תלמידים");
+    check.type = apply.type = "button";
+    apply.disabled = check.disabled = true;
+    apply.style.background = "#278645";
+    const status = make("p");
+    status.setAttribute("role", "status");
+    let verified = null;
+    let busy = false;
+    const reset = () => {
+      verified = null;
+      apply.disabled = true;
+      status.textContent = "";
+      check.disabled = busy || !file.files.length;
+    };
+    file.addEventListener("change", reset);
+    async function submit(action) {
+      if (busy || !file.files.length) return;
+      const pass = teacherPassword();
+      if (!pass) { mark(status, "יש להיכנס כמורה", true); return; }
+      const chosen = file.files[0];
+      if (chosen.size > 1024 * 1024) {
+        mark(status, "גודל הקובץ המרבי הוא 1 MB", true);
+        return;
+      }
+      busy = true;
+      check.disabled = apply.disabled = file.disabled = true;
+      mark(status, "טוען...");
+      try {
+        const form = new FormData();
+        form.append("teacher_password", pass);
+        form.append("action", action);
+        form.append("file", chosen);
+        if (action === "import") form.append("preview_token", verified.preview_token);
+        const response = await fetch(BASE + "/teacher/students/import.xlsx", {method: "POST", body: form});
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || "לא ניתן לייבא כעת. נסו לרענן את הדף.");
+        if (action === "preview") {
+          verified = result;
+          mark(status, "בקובץ " + result.total + " תלמידים; חדשים: " + result.new_count +
+            "; קיימים (לא ישתנו): " + result.existing_count + ".");
+        } else {
+          verified = null;
+          mark(status, "הייבוא הושלם. נרשמו " + result.registered +
+            " תלמידים. קיימים: " + result.existing_count + ".");
+          $("load_students")?.click();
+        }
+      } catch (error) {
+        verified = null;
+        mark(status, error.message, true);
+      } finally {
+        busy = false;
+        file.disabled = false;
+        check.disabled = !file.files.length;
+        apply.disabled = !verified || !verified.new_count;
+      }
+    }
+    check.onclick = () => { verified = null; submit("preview"); };
+    apply.onclick = () => {
+      if (!verified || !verified.new_count || busy) return;
+      if (window.confirm("לרשום " + verified.new_count + " תלמידים חדשים? קודים קיימים לא ישתנו.")) submit("import");
+    };
+    panel.append(make("h3", "ייבוא תלמידים מ-Excel"),
+      make("p", "בחרו קובץ XLSX עם העמודות student_code ו-pin. קודים קיימים לא ישתנו."),
+      file, check, apply, status);
+    $("students_status").before(panel);
+  }
+
   insertAdminTools();
+  insertStudentImport();
   loadCourses().catch(console.error);
 })();
