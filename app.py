@@ -2053,6 +2053,100 @@ def teacher_manage_submissions():
     return jsonify(ok=True, deleted=count, warnings=warnings)
 
 
+
+# Explicit, teacher-only reset of submitted work and student registrations.
+# Courses, exam/rubric files and teacher credentials are deliberately excluded.
+def _reset_rows(table, columns, ordering):
+    rows = []
+    for offset in range(0, 100000, 500):
+        query = sb.table(table).select(columns)
+        for field in ordering:
+            query = query.order(field)
+        batch = query.range(offset, offset + 499).execute().data or []
+        rows.extend(batch)
+        if len(batch) < 500:
+            return rows
+    raise ValueError("Too many records to reset safely")
+
+
+def _reset_snapshot():
+    submissions = _reset_rows(
+        "mini_check_submissions", "id,file_path,status", ["id"]
+    )
+    registrations = _reset_rows(
+        "mini_check_student_access", "student_code,pin_hash,active",
+        ["student_code", "pin_hash"]
+    )
+    token = hashlib.sha256(json.dumps(
+        [submissions, registrations], sort_keys=True, default=str
+    ).encode()).hexdigest()
+    return submissions, registrations, token
+
+
+@app.post("/teacher/reset-classroom")
+def teacher_reset_classroom():
+    d = request.get_json(silent=True) or {}
+    if not isinstance(d, dict) or not teacher_password_ok(
+        str(d.get("teacher_password", "")).strip()
+    ):
+        return jsonify(error="יש להיכנס כמרצה"), 403
+    action = d.get("action")
+    if action not in ("preview", "reset"):
+        return jsonify(error="פעולה לא תקינה"), 400
+    try:
+        works, registrations, token = _reset_snapshot()
+        codes = {str(row["student_code"]) for row in registrations}
+        in_progress = sum(row.get("status") == "grading" for row in works)
+        if action == "preview":
+            return jsonify(ok=True, work_count=len(works),
+                           student_count=len(codes), registration_count=len(registrations),
+                           in_progress=in_progress, snapshot=token)
+        if d.get("confirmation") != "RESET ALL" or d.get("snapshot") != token:
+            return jsonify(error="יש לבצע בדיקה מחדש ולאשר את האיפוס במפורש"), 409
+        if in_progress:
+            return jsonify(error="יש להמתין לסיום הבדיקות הפעילות"), 409
+        # Disable the existing logins before removing submissions. This UI is
+        # intended for use before opening the classroom to a new cohort.
+        hashes = sorted({str(row["pin_hash"]) for row in registrations})
+        for start in range(0, len(hashes), 100):
+            sb.table("mini_check_student_access").delete().in_(
+                "pin_hash", hashes[start:start + 100]
+            ).execute()
+
+        # Keep the database paths until storage removal succeeds so a
+        # partially completed reset can be retried without losing references.
+        paths = set()
+        ids = []
+        for row in works:
+            ids.append(row["id"])
+            raw = row.get("file_path") or ""
+            if isinstance(raw, list):
+                items = raw
+            else:
+                try:
+                    parsed = json.loads(str(raw))
+                    items = parsed if isinstance(parsed, list) else [raw]
+                except Exception:
+                    items = [raw]
+            paths.update(item.strip() for item in items
+                         if isinstance(item, str) and item.strip())
+            paths.add(review_marker_path(row["id"]))
+        ordered = sorted(paths)
+        for start in range(0, len(ordered), 100):
+            sb.storage.from_("mini-check-files").remove(ordered[start:start + 100])
+        for start in range(0, len(ids), 100):
+            subset = ids[start:start + 100]
+            sb.table("mini_check_ai_events").delete().in_("submission_id", subset).execute()
+            sb.table("mini_check_submissions").delete().in_("id", subset).execute()
+        remaining_works, remaining_regs, _ = _reset_snapshot()
+        if remaining_works or remaining_regs:
+            return jsonify(error="האיפוס לא הסתיים. בדקו שוב את הנתונים"), 409
+        return jsonify(ok=True, deleted_works=len(works), deleted_students=len(codes))
+    except Exception as error:
+        print("CLASSROOM RESET ERROR:", repr(error), flush=True)
+        return jsonify(error="האיפוס לא הסתיים. בדקו את המצב ובצעו בדיקה מחדש"), 500
+
+
 # ==========================================================
 # START
 # ==========================================================
