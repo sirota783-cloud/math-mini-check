@@ -265,6 +265,22 @@ input:focus, select:focus {
 .file-zone p { margin: 0 0 12px; }
 .file-zone input[type="file"] { padding: 10px; background: #fff; }
 .file-count { min-height: 22px; margin: 8px 0 0 !important; color: #12657b; font-weight: 800; }
+.page-order { margin-top: 16px; }
+.page-order[hidden] { display: none; }
+.page-order h4 { margin: 0 0 5px; font-size: 16px; }
+.page-order .muted { margin-bottom: 10px; font-size: 14px; }
+.page-order-list { list-style: none; display: grid; gap: 8px; margin: 0; padding: 0; }
+.page-order-item { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 9px; background: #fff; border: 1px solid #d4e3e8; border-radius: 12px; }
+.page-order-thumbnail { display: block; width: 104px; height: 112px; object-fit: contain; background: #f4f7f8; border: 1px solid #e3eaed; border-radius: 7px; }
+.page-order-name { margin-top: 5px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; text-align: right; }
+.page-order-controls { display: flex; gap: 6px; }
+.page-order-controls button { min-width: 44px; min-height: 44px; padding: 5px; color: #12657b; background: #eef7f9; border: 1px solid #bedbe5; border-radius: 9px; font-size: 22px; font-weight: 800; }
+.page-order-controls button:disabled { opacity: .35; }
+@media (max-width: 440px) {
+  .page-order-item { grid-template-columns: 76px minmax(0, 1fr) auto; gap: 7px; padding: 7px; }
+  .page-order-thumbnail { width: 76px; height: 96px; }
+  .page-order-controls { flex-direction: column; }
+}
 
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .65; }
@@ -413,9 +429,14 @@ button:disabled { cursor: not-allowed; opacity: .65; }
 
     <section class="file-zone">
       <h3>בחירת תמונות העבודה</h3>
-      <p class="muted">אפשר לבחור כמה תמונות יחד. מומלץ לבחור אותן לפי סדר העמודים.</p>
+      <p class="muted">אפשר לבחור כמה תמונות יחד ולשנות את סדר העמודים לפני השליחה.</p>
       <input id="files" type="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg" multiple>
       <p id="file_count" class="file-count" aria-live="polite">עדיין לא נבחרו תמונות</p>
+      <div id="page_order" class="page-order" hidden>
+        <h4>סדר העמודים בהגשה</h4>
+        <p class="muted">התמונות ממוינות תחילה לפי שם הקובץ. בדקו את הסדר והשתמשו בחצים כדי לשנות אותו.</p>
+        <ol id="page_order_list" class="page-order-list"></ol>
+      </div>
     </section>
 
     <button id="submit" class="primary-button">שליחה ובדיקה</button>
@@ -448,6 +469,12 @@ const fileInput =
 
 const fileCount =
   document.getElementById("file_count");
+
+const pageOrder = document.getElementById("page_order");
+const pageOrderList = document.getElementById("page_order_list");
+const filenameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+let selectedPages = [];
+let pageOrderLocked = false;
 
 let soundEnabled = false;
 let audioContext = null;
@@ -522,17 +549,95 @@ function playSuccessChime() {
 }
 
 
-fileInput.addEventListener("change", () => {
-  const count = fileInput.files.length;
+function makeOrderElement(tag, className, content) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (content !== undefined) element.textContent = content;
+  return element;
+}
 
+function movePage(index, delta) {
+  const target = index + delta;
+  if (pageOrderLocked || index < 0 || index >= selectedPages.length ||
+      target < 0 || target >= selectedPages.length) return;
+  [selectedPages[index], selectedPages[target]] = [selectedPages[target], selectedPages[index]];
+  renderPageOrder();
+  // Keep keyboard focus on the moved page after rebuilding the list.
+  const controls = pageOrderList.children[target]?.querySelectorAll("button");
+  const same = controls?.[delta < 0 ? 0 : 1];
+  const other = controls?.[delta < 0 ? 1 : 0];
+  (same && !same.disabled ? same : other)?.focus();
+}
+
+function renderPageOrder() {
+  const count = selectedPages.length;
   fileCount.textContent =
     count === 0
       ? "עדיין לא נבחרו תמונות"
       : count === 1
         ? "נבחרה תמונה אחת"
         : "נבחרו " + count + " תמונות";
+  pageOrder.hidden = count === 0;
+  pageOrderList.replaceChildren();
 
-  setActiveStep(count > 0 ? 2 : 1);
+  selectedPages.forEach(({file, url}, index) => {
+    const row = makeOrderElement("li", "page-order-item");
+    const image = makeOrderElement("img", "page-order-thumbnail");
+    image.src = url;
+    image.alt = "תצוגה מקדימה של עמוד " + (index + 1);
+    // Object URLs are local to this browser and are not sent to a server.
+    const information = makeOrderElement("div");
+    information.append(makeOrderElement("strong", "", "עמוד " + (index + 1)));
+    const name = makeOrderElement("div", "page-order-name", file.name);
+    name.dir = "ltr";
+    information.append(name);
+    const controls = makeOrderElement("div", "page-order-controls");
+    [-1, 1].forEach(delta => {
+      const button = makeOrderElement("button", "", delta < 0 ? "↑" : "↓");
+      button.type = "button";
+      const label = "העברת עמוד " +
+        (index + 1) + (delta < 0 ? " למעלה" : " למטה");
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      button.disabled = pageOrderLocked || index + delta < 0 || index + delta >= count;
+      button.addEventListener("click", () => movePage(index, delta));
+      controls.append(button);
+    });
+    row.append(image, information, controls);
+    pageOrderList.append(row);
+  });
+}
+
+function releaseSelectedPages() {
+  selectedPages.forEach(page => {
+    if (page.url) URL.revokeObjectURL(page.url);
+  });
+  selectedPages = [];
+}
+
+function clearSelectedPages() {
+  releaseSelectedPages();
+  fileInput.value = "";
+  renderPageOrder();
+}
+
+function lockPageOrder(locked) {
+  pageOrderLocked = locked;
+  fileInput.disabled = locked;
+  renderPageOrder();
+}
+
+fileInput.addEventListener("change", () => {
+  if (pageOrderLocked) return;
+  releaseSelectedPages();
+  const files = Array.from(fileInput.files)
+    .sort((a, b) => filenameCollator.compare(a.name, b.name));
+  selectedPages = files.map(file => ({
+    file,
+    url: URL.createObjectURL(file)
+  }));
+  renderPageOrder();
+  setActiveStep(selectedPages.length > 0 ? 2 : 1);
 });
 
 
@@ -1070,12 +1175,8 @@ async () => {
     ).value.trim();
 
 
-  const files =
-    Array.from(
-      document.getElementById(
-        "files"
-      ).files
-    );
+  // Use the sequence shown in the preview, not the FileList's original order.
+  const files = selectedPages.map(page => page.file);
 
 
   status.className = "";
@@ -1162,6 +1263,7 @@ async () => {
   try {
 
     submitButton.disabled = true;
+    lockPageOrder(true);
 
     status.textContent =
       "מעלה את העבודה...";
@@ -1276,9 +1378,7 @@ async () => {
       " תמונות.";
 
 
-    document.getElementById(
-      "files"
-    ).value = "";
+    clearSelectedPages();
 
 
     const deleteButton =
@@ -1336,6 +1436,7 @@ async () => {
   finally {
 
     submitButton.disabled = false;
+    lockPageOrder(false);
 
   }
 
@@ -1456,9 +1557,7 @@ async () => {
       "ההגשה נמחקה. ניתן להגיש עבודה חדשה.";
 
 
-    document.getElementById(
-      "files"
-    ).value = "";
+    clearSelectedPages();
 
 
     resetSubmissionState();
