@@ -180,6 +180,75 @@
       picker, previewButton, deleteButton, deleteStatus
     );
 
+
+    // Full reset is separate from ordinary course-scoped work deletion.
+    const resetSection = make("details", undefined, {
+      marginTop: "24px", padding: "13px", border: "1px solid #edc5c5",
+      borderRadius: "10px"
+    });
+    resetSection.append(make("summary", "איפוס כל העבודות והתלמידים", {
+      color: "#9c3037", fontWeight: "bold", cursor: "pointer"
+    }));
+    resetSection.append(make("p",
+      "מחיקה לצמיתות של כל ההגשות, הציונים והרשמות התלמידים בכל הקורסים. הקורסים וקובצי השאלות נשמרים. יש לבצע לפני פתיחת ההגשה לתלמידים."
+    ));
+    const resetPreview = make("button", "בדיקת מספר העבודות והתלמידים לאיפוס");
+    const resetExecute = make("button", "איפוס כל העבודות והתלמידים", {
+      background: "#b63e45", marginTop: "8px"
+    });
+    resetExecute.disabled = true;
+    const resetStatus = make("p");
+    resetStatus.setAttribute("role", "status");
+    resetSection.append(resetPreview, resetExecute, resetStatus);
+    panel.append(resetSection);
+    let resetSnapshot = null;
+    resetPreview.onclick = async () => {
+      resetSnapshot = null;
+      resetExecute.disabled = true;
+      resetPreview.disabled = true;
+      try {
+        const result = await api("/teacher/reset-classroom", {
+          teacher_password: teacherPassword(), action: "preview"
+        });
+        resetSnapshot = result;
+        mark(resetStatus, "עבודות: " + result.work_count +
+          " | תלמידים: " + result.student_count +
+          " | בדיקות פעילות: " + result.in_progress);
+        resetExecute.disabled = !!result.in_progress ||
+          (result.work_count === 0 && result.registration_count === 0);
+      } catch (error) {
+        mark(resetStatus, error.message, true);
+      } finally {
+        resetPreview.disabled = false;
+      }
+    };
+    resetExecute.onclick = async () => {
+      if (!resetSnapshot) return;
+      const typed = window.prompt(
+        "מחיקה לצמיתות של " + resetSnapshot.work_count + " עבודות ו-" +
+        resetSnapshot.student_count +
+        " תלמידים. הקודים וה-PIN הישנים יפסיקו לפעול. להמשך הקלידו RESET ALL",
+        ""
+      );
+      if (typed !== "RESET ALL") return;
+      resetExecute.disabled = true;
+      resetPreview.disabled = true;
+      try {
+        const result = await api("/teacher/reset-classroom", {
+          teacher_password: teacherPassword(), action: "reset",
+          snapshot: resetSnapshot.snapshot, confirmation: typed
+        });
+        mark(resetStatus, "האיפוס הושלם: נמחקו " + result.deleted_works +
+          " עבודות ו-" + result.deleted_students +
+          " תלמידים. הקורסים וקובצי השאלות נשמרו. רעננו את הדף.");
+      } catch (error) {
+        mark(resetStatus, error.message, true);
+      } finally {
+        resetSnapshot = null;
+        resetPreview.disabled = false;
+      }
+    };
+
     target.append(panel);
 
     create.onclick = async () => {
