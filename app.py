@@ -1448,6 +1448,173 @@ def submissions():
     return jsonify(submissions=public_rows)
 
 
+# ==========================================================
+# TEACHER – DOWNLOAD EXCEL GRADES
+# ==========================================================
+
+EXPORT_STATUS_LABELS = {
+    "submitted": "לא נבדק",
+    "grading": "בבדיקה",
+    "needs_teacher": "לבדיקת מרצה",
+    "graded": "נבדק",
+    "error": "שגיאה",
+}
+
+
+def export_grade_groups(rows, course_id="ALL", quiz_id="ALL", status="ALL", search=""):
+    """Match the grouping and review-status semantics in teacher.html."""
+    import re
+    groups = {}
+    def search_key(value):
+        return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
+    search = search_key(search)
+    for row in rows:
+        raw = str(row.get("quiz_id") or "").strip()
+        parts = split_quiz_key(raw)
+        course = str(parts["course_id"] or "").strip() if raw.startswith("v2::") and len(raw.split("::", 3)) == 4 else "legacy"
+        lower = course.lower()
+        if lower in {"math", "mathematics", "prep", "preparatory"}:
+            course = "MATH"
+        elif lower in {"discrete", "discrete-math", "discrete_math", "בדידה"}:
+            course = "DISCRETE"
+        course = course or "general"
+        group = parts["group_id"] or "general"
+        quiz = str(parts["quiz_id"] or "").strip()
+        if re.fullmatch(r"\.+", quiz):
+            quiz = "1"
+        student = str(row.get("student_code") or "").strip()
+        if course_id != "ALL" and course != course_id:
+            continue
+        if quiz_id != "ALL" and quiz != quiz_id:
+            continue
+        if search and search not in search_key(student):
+            continue
+        groups.setdefault((student, course, group, quiz), []).append(row)
+    result = []
+    for (student, course, group, quiz), parts in groups.items():
+        scores = []
+        statuses = []
+        feedbacks = []
+        dates = []
+        for row in parts:
+            raw_score = row.get("score")
+            try:
+                score = float(raw_score) if raw_score is not None else None
+                if score is not None and not math.isfinite(score):
+                    score = None
+            except (ValueError, TypeError, OverflowError):
+                score = None
+            scores.append(score)
+            value = str(row.get("status") or "").strip().lower()
+            if value not in {"submitted", "grading", "needs_teacher", "error"}:
+                value = "graded" if score is not None else "submitted"
+            statuses.append(value)
+            feedback = str(row.get("feedback") or "").strip()
+            if feedback and feedback not in feedbacks:
+                feedbacks.append(feedback)
+            try:
+                date = datetime.fromisoformat(str(row.get("created_at") or "").replace("Z", "+00:00"))
+                if date.tzinfo is None:
+                    date = date.replace(tzinfo=timezone.utc)
+                dates.append(date)
+            except (ValueError, TypeError, OverflowError):
+                pass
+        group_status = next((v for v in ("error", "grading", "needs_teacher") if v in statuses), None)
+        if group_status is None:
+            group_status = "graded" if all(v == "graded" for v in statuses) else "submitted"
+        if status == "UNGRADED":
+            if any(v is not None for v in scores):
+                continue
+        elif status != "ALL" and group_status != status:
+            continue
+        unique = {score for score in scores if score is not None}
+        # Do not invent one score for a legacy merged work with conflicting
+        # or incomplete component grades.
+        final_score = next(iter(unique)) if len(unique) == 1 and None not in scores else None
+        if len(unique) > 1:
+            feedbacks.append("יש ציונים שונים בין חלקי ההגשה; נדרשת בדיקת מרצה.")
+        elif unique and None in scores:
+            feedbacks.append("ציון קיים רק לחלק מההגשות שאוחדו.")
+        date = max(dates).astimezone(ai_limit_timezone()).replace(tzinfo=None) if dates else None
+        result.append((student, course, group, quiz, final_score, EXPORT_STATUS_LABELS[group_status], date, "\n\n".join(feedbacks)))
+    def natural(value):
+        return tuple((1, int(x)) if x.isdigit() else (0, x.casefold()) for x in re.split(r"(\d+)", value))
+    return sorted(result, key=lambda row: (natural(row[0]), natural(row[1]), natural(row[2]), natural(row[3])))
+
+
+@app.post("/teacher/export.xlsx")
+def teacher_export_xlsx():
+    from io import BytesIO
+    from flask import send_file
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.utils import get_column_letter
+
+    d = request.get_json(silent=True) or {}
+    if not isinstance(d, dict):
+        return jsonify(error="בקשה לא תקינה"), 400
+    password = str(d.get("teacher_password") or "")
+    if not teacher_password_ok(password):
+        return jsonify(error="יש להיכנס כמרצה."), 403
+    course_id = str(d.get("course_id") or "ALL").strip()
+    quiz_id = str(d.get("quiz_id") or "ALL").strip()
+    status = str(d.get("status") or "ALL").strip()
+    if status not in {"ALL", "UNGRADED", *EXPORT_STATUS_LABELS}:
+        return jsonify(error="מסנן מצב בדיקה לא תקין"), 400
+    try:
+        rows = []
+        offset = 0
+        while True:
+            batch = (sb.table("mini_check_submissions")
+                     .select("id,student_code,quiz_id,score,status,feedback,created_at")
+                     .order("id").range(offset, offset + 499).execute().data or [])
+            rows.extend(batch)
+            if len(batch) < 500:
+                break
+            offset += 500
+        filtered = export_grade_groups(rows, course_id, quiz_id, status, str(d.get("student_search") or ""))
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "ציונים"
+        ws.sheet_view.rightToLeft = True
+        ws.append(["קוד סטודנט", "קוד מקצוע", "קבוצה", "תרגול", "ציון", "מצב בדיקה", "תאריך הגשה", "הערה"])
+        ws.freeze_panes = "A2"
+        for row_values in filtered:
+            clean_values = [ILLEGAL_CHARACTERS_RE.sub("", v)[:32767] if isinstance(v, str) else v for v in row_values]
+            ws.append(clean_values)
+            for cell in ws[ws.max_row]:
+                if isinstance(cell.value, str):
+                    # Force literal text: student codes and feedback must
+                    # never become executable spreadsheet formulas.
+                    cell.data_type = "s"
+                cell.font = Font(name="Arial", size=11)
+                cell.alignment = Alignment(vertical="center", wrap_text=(cell.column == 8))
+            ws.cell(ws.max_row, 5).number_format = "General"
+            ws.cell(ws.max_row, 7).number_format = "dd/mm/yyyy hh:mm"
+            # Long feedback remains available and wraps within the row.
+            length = len(row_values[7])
+            ws.row_dimensions[ws.max_row].height = max(18, min(150, 16 * (1 + length // 70)))
+        for cell in ws[1]:
+            cell.font = Font(name="Arial", size=11, color="FFFFFF", bold=True)
+            cell.fill = PatternFill("solid", fgColor="176578")
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+        ws.row_dimensions[1].height = 26
+        for i, width in enumerate((22, 20, 18, 12, 11, 22, 22, 76), 1):
+            ws.column_dimensions[get_column_letter(i)].width = width
+        ws.auto_filter.ref = f"A1:H{ws.max_row}"
+        output = BytesIO()
+        wb.save(output)
+        output.seek(0)
+        response = send_file(output, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             as_attachment=True, download_name="grades.xlsx")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except Exception as error:
+        print("EXCEL EXPORT ERROR:", type(error).__name__, flush=True)
+        return jsonify(error="שגיאה ביצירת קובץ Excel. נסו שוב."), 500
+
+
 @app.post("/teacher/ai-monitoring")
 def teacher_ai_monitoring():
     d = request.get_json(silent=True) or {}
