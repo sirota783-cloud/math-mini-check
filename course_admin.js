@@ -448,7 +448,89 @@
     $("students_status").before(panel);
   }
 
+
+  function insertExamStatus() {
+    const target = $("protected_card");
+    if (!target || $("exam_status_panel")) return;
+    const panel = make("section", undefined, {
+      marginTop: "18px", padding: "15px", border: "1px solid #d7e5ec",
+      borderRadius: "12px"
+    });
+    panel.id = "exam_status_panel";
+    const button = make("button", "בדיקת קבצים לתרגולים 1–5 (MATH)");
+    button.type = "button";
+    const status = make("p");
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    const list = make("div");
+    panel.append(make("h3", "בדיקת קבצים שהועלו"),
+      make("p", "בדיקת קבצים והנחיות בדיקה עבור מתמטיקה במכינה. הבדיקה אינה משנה נתונים."),
+      button, status, list);
+    target.append(panel);
+
+    const messages = {
+      present: "קיים", missing: "חסר", empty: "קובץ ריק", unknown: "לא ניתן לבדוק"
+    };
+    button.onclick = async () => {
+      const pass = teacherPassword();
+      if (!pass) { mark(status, "יש להיכנס כמורה", true); return; }
+      button.disabled = true;
+      list.replaceChildren();
+      status.textContent = "בודק...";
+      try {
+        const result = await api("/teacher/exams/status", {teacher_password: pass});
+        if (!Array.isArray(result.exams) || result.exams.length !== 5)
+          throw new Error("תשובה לא מלאה מהשרת");
+        let ready = 0;
+        for (const exam of result.exams) {
+          const good = exam.file_status === "present" && exam.rubric_status === "present";
+          if (good) ready++;
+          const card = make("div", undefined, {
+            border: "1px solid #d7e5ec", borderRadius: "10px", padding: "10px",
+            margin: "8px 0", background: good ? "#f1faf4" : "#fff7ed"
+          });
+          const title = make("strong", exam.exam_code);
+          title.dir = "ltr";
+          const file = make("div", "קובץ: " + (messages[exam.file_status] || "לא ידוע"));
+          const rubric = make("div", "הנחיות בדיקה: " + (messages[exam.rubric_status] || "לא ידוע"));
+          card.append(title, file, rubric);
+          if (exam.file_name) {
+            const details = [exam.file_name];
+            if (Number.isFinite(exam.size_bytes))
+              details.push(Math.max(1, Math.round(exam.size_bytes / 1024)) + " KB");
+            const meta = make("small", details.join(" | "));
+            meta.dir = "ltr";
+            card.append(meta);
+          }
+          if (exam.other_files?.length)
+            card.append(make("p", "יש קבצים נוספים; הבדיקה משתמשת בקובץ שמוצג כאן."));
+          if (exam.view_url) {
+            try {
+              const url = new URL(exam.view_url);
+              if (url.protocol === "https:") {
+                const link = make("a", "פתיחת הקובץ", {display:"block", marginTop:"6px"});
+                link.href = url.href;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                card.append(link);
+              }
+            } catch (_) {}
+          }
+          list.append(card);
+        }
+        mark(status, ready + " מתוך 5 תרגולים עם קובץ והנחיות בדיקה קיימים.", ready !== 5);
+        list.append(make("p", "כדי לוודא שהקובץ כולל את הפתרונות ומחוון הניקוד, פתחו אותו ובדקו את תוכנו. הבדיקה אינה בודקת ציון או הפעלת AI.",
+          {fontSize: "13px", color: "#526c7c"}));
+      } catch (error) {
+        mark(status, error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    };
+  }
+
   insertAdminTools();
   insertStudentImport();
+  insertExamStatus();
   loadCourses().catch(console.error);
 })();
