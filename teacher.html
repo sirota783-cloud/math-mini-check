@@ -527,6 +527,21 @@ const SUPABASE_KEY =
 const FILE_URL_ENDPOINT =
   "https://math-mini-check.onrender.com/teacher/file-url";
 
+const WORK_MARKERS_ENDPOINT =
+  "https://math-mini-check.onrender.com/teacher/work-markers";
+
+async function serverWorkMarkers(password, submissionId, action, errors) {
+  const response = await fetch(WORK_MARKERS_ENDPOINT, {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({teacher_password:password, submission_id:submissionId,
+      action, ...(action==="save" ? {errors} : {})}),
+    cache:"no-store"
+  });
+  const data = await response.json();
+  if(!response.ok) throw new Error(data.error || "Could not synchronize annotations");
+  return data;
+}
+
 const STUDENTS_ENDPOINT =
   "https://math-mini-check.onrender.com/teacher/students";
 
@@ -1821,6 +1836,9 @@ function showSubmission(
   });
 
   let currentErrorMarkers = loadSavedErrorMarkers(group);
+  let markersUpdated = false;
+  let serverMarkersPresent = false;
+  const singleSubmissionId = group.rows.length === 1 ? group.rows[0].id : null;
   renderErrorMarkers(currentErrorMarkers);
 
   const savedMarkersSnapshot = currentErrorMarkers;
@@ -1844,6 +1862,20 @@ function showSubmission(
     aiCheckStatus.textContent =
       `נטענו ${currentErrorMarkers.length} סימוני טעויות שנשמרו בדפדפן זה.`;
     aiCheckStatus.className = "success";
+  }
+
+  if (singleSubmissionId) {
+    serverWorkMarkers(teacherPassword, singleSubmissionId, "read").then(data => {
+      if (!viewer.isConnected || markersUpdated || aiCheckInProgress) return;
+      if (!data.markers_available) return;
+      serverMarkersPresent = true;
+      const snapshot = normalizeErrorMarkers(data.errors);
+      currentErrorMarkers = snapshot;
+      renderErrorMarkers(snapshot);
+      saveErrorMarkers(group, snapshot);
+      aiCheckStatus.textContent = `נטענו ${snapshot.length} סימוני טעויות שנשמרו בשרת.`;
+      aiCheckStatus.className = "success";
+    }).catch(error => console.warn("Server annotations unavailable", error));
   }
 
   viewer.querySelector("#previousSubmission").onclick = async () => {
@@ -1953,6 +1985,7 @@ function showSubmission(
       const feedbackText =
         data.feedback ?? "";
 
+      markersUpdated = true;
       currentErrorMarkers = normalizeErrorMarkers(data.errors);
       currentErrorMarkers = await alignErrorMarkersToInk(
         currentErrorMarkers
@@ -2103,9 +2136,19 @@ function showSubmission(
       }
 
 
-      alert(
-        "הבדיקה נשמרה לכל חלקי העבודה המאוחדת"
-      );
+      let annotationWarning = "";
+      if (singleSubmissionId &&
+          (markersUpdated || (!serverMarkersPresent && currentErrorMarkers.length > 0))) {
+        try {
+          await serverWorkMarkers(teacherPassword, singleSubmissionId, "save", currentErrorMarkers);
+        } catch (error) {
+          console.error("Could not publish annotations", error);
+          annotationWarning = "\nהציון וההערה נשמרו, אך סימוני הטעויות לא סונכרנו לתלמיד. אפשר לשמור שוב.";
+        }
+      } else if (!singleSubmissionId && markersUpdated) {
+        annotationWarning = "\nסימוני טעויות של הגשות מאוחדות ישנות נשארו בדפדפן.";
+      }
+      alert("הבדיקה נשמרה לכל חלקי העבודה המאוחדת" + annotationWarning);
 
       viewer.remove();
 
@@ -2592,3 +2635,4 @@ document.getElementById(
 <script src="course_admin.js"></script>
 </body>
 </html>
+
