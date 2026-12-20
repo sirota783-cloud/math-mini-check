@@ -1346,7 +1346,8 @@ document.getElementById("export_excel").onclick = async () => {
         teacher_password: password,
         course_id: courseId,
         quiz_id: quizId,
-        status: selectedStatus
+        status: selectedStatus,
+        student_search: document.getElementById("student_search").value
       })
     });
 
@@ -1371,14 +1372,14 @@ document.getElementById("export_excel").onclick = async () => {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 
     exportStatus.className = "success";
     exportStatus.textContent = "קובץ Excel הורד בהצלחה.";
   } catch (error) {
     console.error(error);
     exportStatus.className = "error";
-    exportStatus.textContent = "שגיאה בהורדת קובץ Excel.";
+    exportStatus.textContent = "שגיאה בהורדת קובץ Excel. " + (error.message || "נסו שוב.");
   } finally {
     button.disabled = false;
   }
