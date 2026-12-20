@@ -297,6 +297,7 @@ th{background:#edf7f9;color:#28596c}
 .page-error-notes button:hover,.page-error-notes button:focus-visible{background:#fce8e8;outline:1px solid #b91c1c}
 .error-marker-index{display:inline-flex;flex:0 0 auto;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 3px;background:#fff;color:#b91c1c;border:1px solid #b91c1c;border-radius:9px;font:700 11px/1 Arial,sans-serif;direction:ltr;box-sizing:border-box}
 .error-marker{position:absolute;z-index:2;box-sizing:content-box;border:0;border-bottom:2px solid #c92323;background:transparent;pointer-events:none;transform:translateY(3px)}
+.error-marker.omission{border-bottom-style:dashed}
 .error-marker.marker-highlight{border-bottom-width:3px;border-bottom-color:#a40000}
 @media(max-width:800px){
   .submission-page-content.has-error-notes{grid-template-columns:minmax(0,1fr)}
@@ -1185,7 +1186,8 @@ function normalizeErrorMarkers(errors) {
       y: Number(error?.y),
       width: Number(error?.width),
       height: Number(error?.height),
-      label: String(error?.label || "טעות").trim().slice(0, 200)
+      label: String(error?.label || "טעות").trim().slice(0, 200),
+      ...(error?.kind === "omission" ? {kind:"omission"} : {})
     }))
     .filter(error =>
       Number.isInteger(error.page) &&
@@ -2408,6 +2410,7 @@ function renderErrorMarkers(errors) {
     pageCounts.set(error.page, number);
     const marker = document.createElement("div");
     marker.className = "error-marker";
+    if (error.kind === "omission") marker.classList.add("omission");
     marker.style.left = left + "%";
     marker.style.top = bottom + "%";
     marker.style.width = (right - left) + "%";
