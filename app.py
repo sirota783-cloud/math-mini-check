@@ -1915,6 +1915,74 @@ def teacher_file_url():
     return jsonify(signedUrls=signed_urls)
 
 
+
+@app.post("/teacher/exams/status")
+def teacher_exams_status():
+    """Read-only check of the five preparation assignments."""
+    d = request.get_json(silent=True) or {}
+    if not teacher_password_ok(str(d.get("teacher_password", "")).strip()):
+        return jsonify(error="Invalid teacher password"), 403
+
+    keys = [make_quiz_key("MATH", "general", str(n)) for n in range(1, 6)]
+    try:
+        rubric_rows = (sb.table("mini_check_rubrics")
+                       .select("quiz_id,rubric").in_("quiz_id", keys)
+                       .execute().data or [])
+        rubrics = {row["quiz_id"]: bool(str(row.get("rubric") or "").strip())
+                   for row in rubric_rows}
+        rubric_check_ok = True
+    except Exception as exc:
+        print("Exam rubric status error:", type(exc).__name__, flush=True)
+        rubrics = {}
+        rubric_check_ok = False
+
+    files = sb.storage.from_("submissions")
+    results = []
+    candidates = ("questions.pdf", "questions.png", "questions.jpg", "questions.jpeg")
+    for n, key in enumerate(keys, 1):
+        exam_code = f"MATH-{n}"
+        folder = f"exams/{exam_code}"
+        row = {"exam_code": exam_code, "file_status": "unknown",
+               "rubric_status": ("present" if rubrics.get(key) else "missing")
+                                if rubric_check_ok else "unknown"}
+        try:
+            objects = files.list(folder, {"limit": 100})
+            if not isinstance(objects, list):
+                raise TypeError("Unexpected storage list response")
+            by_name = {obj.get("name"): obj for obj in objects
+                       if isinstance(obj, dict)}
+            found = [name for name in candidates if name in by_name]
+            if not found:
+                row["file_status"] = "missing"
+            else:
+                name = found[0]  # Same priority as load_exam_file.
+                meta = by_name[name].get("metadata") or {}
+                size = meta.get("size") if isinstance(meta, dict) else None
+                row.update(file_name=name, file_status="present",
+                           other_files=found[1:])
+                if size is not None:
+                    try:
+                        row["size_bytes"] = int(size)
+                        if int(size) <= 0:
+                            row["file_status"] = "empty"
+                    except (ValueError, TypeError):
+                        pass
+                if row["file_status"] == "present":
+                    try:
+                        signed = files.create_signed_url(folder + "/" + name, 900)
+                        url = (signed.get("signedURL") or signed.get("signedUrl")
+                               or signed.get("signed_url"))
+                        if isinstance(url, str) and url.startswith("https://"):
+                            row["view_url"] = url
+                    except Exception as exc:
+                        print("Exam signed URL error:", type(exc).__name__, flush=True)
+        except Exception as exc:
+            print("Exam file status error:", exam_code, type(exc).__name__, flush=True)
+            row["file_status"] = "unknown"
+        results.append(row)
+    return jsonify(exams=results)
+
+
 @app.post("/teacher/exam-upload")
 def teacher_exam_upload():
     teacher_password = request.form.get("teacher_password", "").strip()
