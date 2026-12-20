@@ -234,9 +234,12 @@ def normalize_review_markers(errors, page_count):
             if min(x, y) < 0 or w <= 0 or h <= 0 or x + w > 100.01 or y + h > 100.01:
                 continue
             label = str(error.get("label") or "טעות").strip()[:200]
-            result.append({"page": int(page), "x": x, "y": y,
-                           "width": min(w, 100-x), "height": min(h, 100-y),
-                           "label": label})
+            marker = {"page": int(page), "x": x, "y": y,
+                      "width": min(w, 100-x), "height": min(h, 100-y),
+                      "label": label}
+            if error.get("kind") == "omission":
+                marker["kind"] = "omission"
+            result.append(marker)
         except (KeyError, ValueError, TypeError, OverflowError):
             continue
     return result
@@ -306,9 +309,14 @@ score: numeric score from 0 to 100,
 feedback: short feedback for the student in Hebrew,
 confidence: number from 0 to 1,
 needs_teacher: true or false,
-errors: an array of precise visible mathematical error locations, each with page (1-based student image index, excluding the official exam), x, y, width, height (all percentages 0–100 measured from the top-left of that image enclosing only the mistaken handwritten expression), and label (short explanation in Hebrew). Return [] when no location is clear; never guess coordinates or mark correct work,
+errors: an array of localized annotations corresponding to the feedback. Each item has page (use the explicitly numbered STUDENT PAGE image, never the official exam), x, y, width, height (percentages 0–100 measured from the top-left of that image; a tight box around the relevant handwritten expression or statement), kind ("error" for an incorrect statement, "omission" for missing justification), and label (short explanation in Hebrew).
 teacher_review_reason: a short, specific explanation in Hebrew when
 needs_teacher is true; otherwise an empty string.
+
+ANNOTATION RULES:
+- For each deduction described in feedback, try to localize the relevant written step. A wrong expression gets kind="error".
+- When a deduction is for an incomplete proof, missing justification, or an unsupported but correct conclusion, use kind="omission". Anchor it to the visible conclusion or step that needs the extra justification, NOT to unrelated correct work. Begin the Hebrew label with "חסר נימוק:" and explain exactly what must be added. For example, if both partial limits are right but exhaustion of all subsequences was not justified, anchor the annotation to the written set of partial limits. An omission marker does not mean that the marked formula is wrong.
+- Keep the coordinates close to the handwriting so an underline can sit below the text. Never fabricate a location, underline empty areas, or mark a correct statement as a mathematical error. If an entire answer is absent or no reliable anchor exists, explain it in feedback without a marker. Return [] only when no localized annotation is justified. Do not change the score merely to create a marker.
 
 Set needs_teacher=true if handwriting is unclear, pages seem missing,
 the correspondence between answers and questions is ambiguous,
@@ -344,7 +352,8 @@ should inspect.
             })
 
     # Student work
-    for data, mime in image_bytes:
+    for page_number, (data, mime) in enumerate(image_bytes, 1):
+        content.append({"type": "input_text", "text": f"STUDENT PAGE {page_number}: the next image is page {page_number} of {len(image_bytes)}."})
         encoded = base64.b64encode(data).decode("ascii")
         content.append({
             "type": "input_image",
@@ -397,13 +406,18 @@ should inspect.
         if score.is_integer():
             score = int(score)
 
+    raw_markers = result.get("errors")
+    markers = normalize_review_markers(raw_markers, len(image_bytes))
+    print("AI ANNOTATIONS:", "returned", len(raw_markers) if isinstance(raw_markers, list) else 0,
+          "valid", len(markers), "omissions", sum(m.get("kind") == "omission" for m in markers), flush=True)
+
     return {
         "score": score,
         "feedback": feedback,
         "confidence": confidence,
         "needs_teacher": needs_teacher,
         "teacher_review_reason": teacher_review_reason,
-        "errors": normalize_review_markers(result.get("errors"), len(image_bytes)),
+        "errors": markers,
     }
 def load_exam_file(quiz_key):
     """
