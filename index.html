@@ -405,27 +405,14 @@ button:disabled { cursor: not-allowed; opacity: .65; }
 
       <div class="field">
         <label for="quiz_select">מספר תרגול</label>
-        <select id="quiz_select">
-          <option value="1">תרגול 1</option>
-          <option value="2">תרגול 2</option>
-          <option value="3">תרגול 3</option>
-          <option value="4">תרגול 4</option>
-          <option value="5">תרגול 5</option>
-          <option value="6">תרגול 6</option>
-          <option value="7">תרגול 7</option>
-          <option value="8">תרגול 8</option>
-          <option value="9">תרגול 9</option>
-          <option value="10">תרגול 10</option>
-          <option value="11">תרגול 11</option>
-          <option value="12">תרגול 12</option>
-          <option value="13">תרגול 13</option>
-          <option value="14">תרגול 14</option>
-          <option value="15">תרגול 15</option>
+        <select id="quiz_select" disabled>
+          <option value="">טוען תרגולים זמינים...</option>
         </select>
       </div>
     </div>
 
-    <div class="quiz-box" id="quiz_display">טוען פרטי בוחן...</div>
+    <div class="quiz-box" id="quiz_display" aria-live="polite">טוען תרגולים זמינים...</div>
+    <button type="button" id="retry_quizzes" class="sound-toggle" style="display:none; margin-bottom:12px">טעינה מחדש של התרגולים</button>
 
     <section class="file-zone">
       <h3>בחירת תמונות העבודה</h3>
@@ -439,7 +426,7 @@ button:disabled { cursor: not-allowed; opacity: .65; }
       </div>
     </section>
 
-    <button id="submit" class="primary-button">שליחה ובדיקה</button>
+    <button id="submit" class="primary-button" disabled>שליחה ובדיקה</button>
     <p id="status" aria-live="polite"></p>
 
     <div id="ai_box">
@@ -700,49 +687,80 @@ courseSelect.value = COURSE_ID;
 const quizSelect =
   document.getElementById("quiz_select");
 
-if (!selectHasValue(quizSelect, QUIZ_ID)) {
-  const option = document.createElement("option");
-  option.value = QUIZ_ID;
-  option.textContent = "תרגול " + QUIZ_ID;
-  quizSelect.appendChild(option);
-}
+let quizAvailable = false;
+const quizDisplay = document.getElementById("quiz_display");
+const retryQuizzes = document.getElementById("retry_quizzes");
 
-quizSelect.value = QUIZ_ID;
-
-
-function openSelectedPractice() {
-  const nextCourse = courseSelect.value;
-  const nextQuiz = quizSelect.value;
-
-  window.location.href =
-    "index.html?course=" + encodeURIComponent(nextCourse) +
+function practiceUrl(course, quiz) {
+  return "index.html?course=" + encodeURIComponent(course) +
     "&group=" + encodeURIComponent(GROUP_ID) +
-    "&quiz=" + encodeURIComponent(nextQuiz);
+    (quiz ? "&quiz=" + encodeURIComponent(quiz) : "");
 }
 
-courseSelect.addEventListener("change", openSelectedPractice);
-quizSelect.addEventListener("change", openSelectedPractice);
-
+courseSelect.addEventListener("change", () => {
+  window.location.href = practiceUrl(courseSelect.value, "");
+});
+quizSelect.addEventListener("change", () => {
+  if (quizSelect.value) {
+    window.location.href = practiceUrl(courseSelect.value, quizSelect.value);
+  }
+});
 
 document.getElementById("submit_link").href =
-  "index.html?course=" +
-  encodeURIComponent(COURSE_ID) +
-  "&group=" +
-  encodeURIComponent(GROUP_ID) +
-  "&quiz=" +
-  encodeURIComponent(QUIZ_ID);
+  practiceUrl(COURSE_ID, QUIZ_ID);
 
+function quizOption(value, label, disabled = false) {
+  const option = document.createElement("option");
+  option.value = value;
+  option.textContent = label;
+  option.disabled = disabled;
+  return option;
+}
 
-const quizDisplay =
-  document.getElementById(
-    "quiz_display"
-  );
-
-
-quizDisplay.textContent =
-  "מקצוע: " + (COURSE_LABELS[COURSE_ID] || COURSE_ID) +
-  " | קבוצה: " + GROUP_ID +
-  " | תרגול מספר " + QUIZ_ID;
+async function loadAvailableQuizzes() {
+  quizAvailable = false;
+  quizSelect.disabled = true;
+  document.getElementById("submit").disabled = true;
+  retryQuizzes.style.display = "none";
+  quizSelect.replaceChildren(quizOption("", "טוען תרגולים זמינים...", true));
+  quizDisplay.textContent = "טוען תרגולים זמינים...";
+  try {
+    const response = await fetch(API_BASE + "/student/available-exercises?course_id=" +
+      encodeURIComponent(COURSE_ID), {cache: "no-store"});
+    const data = await response.json();
+    if (!response.ok || !Array.isArray(data.exercises))
+      throw new Error("לא ניתן לטעון את התרגולים הזמינים.");
+    const numbers = [...new Set(data.exercises.filter(n =>
+      typeof n === "string" && /^[1-9][0-9]{0,5}$/.test(n)))];
+    const valid = numbers.includes(QUIZ_ID);
+    quizSelect.replaceChildren(...numbers.map(n => quizOption(n, "תרגול " + n)));
+    if (!valid) {
+      const placeholder = quizOption("", numbers.length ? "בחרו תרגול זמין" : "אין תרגולים זמינים", true);
+      quizSelect.prepend(placeholder);
+      quizSelect.value = "";
+      quizSelect.disabled = numbers.length === 0;
+      quizDisplay.textContent = numbers.length ?
+        "תרגול " + QUIZ_ID + " אינו פתוח להגשה. יש לבחור תרגול זמין." :
+        "אין כרגע תרגולים פתוחים להגשה במקצוע זה.";
+      retryQuizzes.style.display = "";
+      return;
+    }
+    quizSelect.value = QUIZ_ID;
+    quizSelect.disabled = false;
+    quizAvailable = true;
+    quizDisplay.textContent =
+      "מקצוע: " + (COURSE_LABELS[COURSE_ID] || COURSE_ID) +
+      " | קבוצה: " + GROUP_ID + " | תרגול מספר " + QUIZ_ID;
+    document.getElementById("submit").disabled = false;
+    restoreSubmissionState();
+    scheduleExistingSubmissionCheck();
+  } catch (error) {
+    quizSelect.replaceChildren(quizOption("", "לא ניתן לטעון תרגולים", true));
+    quizDisplay.textContent = "לא ניתן לטעון את התרגולים הזמינים. נסו שוב.";
+    retryQuizzes.style.display = "";
+  }
+}
+retryQuizzes.addEventListener("click", loadAvailableQuizzes);
 
 
 let lastSubmissionId = null;
@@ -834,6 +852,7 @@ function restoreSubmissionState() {
 
 
 async function findExistingSubmission() {
+  if (!quizAvailable) return;
 
   const studentCode =
     document.getElementById(
@@ -946,7 +965,7 @@ async function findExistingSubmission() {
       gradeResult.textContent = "";
 
       submitButton.disabled =
-        false;
+        !quizAvailable;
 
       status.className = "";
       status.textContent = "";
@@ -1142,13 +1161,14 @@ function resetSubmissionState() {
 
   document.getElementById(
     "submit"
-  ).disabled = false;
+  ).disabled = !quizAvailable;
 }
 
 
 
 document.getElementById("submit").onclick =
 async () => {
+  if (!quizAvailable) return;
 
   const status =
     document.getElementById("status");
@@ -1435,7 +1455,7 @@ async () => {
 
   finally {
 
-    submitButton.disabled = false;
+    submitButton.disabled = !quizAvailable;
     lockPageOrder(false);
 
   }
@@ -1791,7 +1811,7 @@ async () => {
 
 
 
-restoreSubmissionState();
+loadAvailableQuizzes();
 
 
 document.getElementById(
@@ -1815,12 +1835,6 @@ document.getElementById(
 ).addEventListener(
   "blur",
   findExistingSubmission
-);
-
-
-window.addEventListener(
-  "load",
-  scheduleExistingSubmissionCheck
 );
 
 

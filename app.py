@@ -1,6 +1,7 @@
 import os
 import hashlib
 import math
+import time
 import uuid
 import json
 import base64
@@ -873,6 +874,86 @@ def student_page():
     """
 
 
+
+# Student-facing availability: uploaded official file AND registered grading instructions.
+# Only exercise numbers are public; never expose rubric text or signed file URLs here.
+EXAM_AVAILABILITY_CACHE_SECONDS = 20
+_exam_availability_cache = {}
+_EXAM_FILE_NAMES = ("questions.pdf", "questions.png", "questions.jpg", "questions.jpeg")
+
+
+def valid_exam_course(course_id):
+    return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,23}", course_id))
+
+
+def valid_exam_number(quiz_id):
+    return bool(re.fullmatch(r"[1-9][0-9]{0,5}", quiz_id))
+
+
+def uploaded_exam_exists(files, course_id, quiz_id):
+    objects = files.list(f"exams/{course_id}-{quiz_id}", {"limit": 100})
+    if not isinstance(objects, list):
+        raise TypeError("Unexpected storage list response")
+    by_name = {obj.get("name"): obj for obj in objects if isinstance(obj, dict)}
+    for name in _EXAM_FILE_NAMES:
+        if name in by_name:
+            metadata = by_name[name].get("metadata") or {}
+            size = metadata.get("size") if isinstance(metadata, dict) else None
+            if size is not None:
+                return int(size) > 0
+            return True
+    return False
+
+
+def exercise_is_available(course_id, quiz_id):
+    if not valid_exam_course(course_id) or not valid_exam_number(quiz_id):
+        return False
+    key = make_quiz_key(course_id, "general", quiz_id)
+    rows = (sb.table("mini_check_rubrics").select("rubric")
+            .eq("quiz_id", key).limit(1).execute().data or [])
+    if not any(str(row.get("rubric") or "").strip() for row in rows):
+        return False
+    # Check live storage at submission time, not the cached public catalog.
+    return uploaded_exam_exists(sb.storage.from_("submissions"), course_id, quiz_id)
+
+
+def available_exercise_numbers(course_id):
+    now = time.monotonic()
+    cached = _exam_availability_cache.get(course_id)
+    if cached and now - cached[0] < EXAM_AVAILABILITY_CACHE_SECONDS:
+        return cached[1]
+    prefix = f"v2::{course_id}::general::"
+    rows = (sb.table("mini_check_rubrics").select("quiz_id,rubric")
+            .like("quiz_id", prefix + "%").execute().data or [])
+    numbers = set()
+    for row in rows:
+        key = str(row.get("quiz_id") or "")
+        if not key.startswith(prefix) or not str(row.get("rubric") or "").strip():
+            continue
+        quiz_id = key[len(prefix):]
+        if valid_exam_number(quiz_id):
+            numbers.add(quiz_id)
+    files = sb.storage.from_("submissions")
+    result = [n for n in sorted(numbers, key=int)
+              if uploaded_exam_exists(files, course_id, n)]
+    _exam_availability_cache[course_id] = (time.monotonic(), result)
+    return result
+
+
+@app.get("/student/available-exercises")
+def student_available_exercises():
+    course_id = request.args.get("course_id", "").strip()
+    if not valid_exam_course(course_id):
+        return jsonify(error="קוד מקצוע לא תקין"), 400
+    try:
+        response = jsonify(exercises=available_exercise_numbers(course_id))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except Exception as e:
+        print("EXERCISE CATALOG ERROR:", type(e).__name__, flush=True)
+        return jsonify(error="לא ניתן לטעון את התרגולים הזמינים. נסו שוב."), 503
+
+
 @app.post("/submit")
 def submit():
     code = request.form.get("student_code", "").strip()
@@ -907,6 +988,14 @@ def submit():
         ext = os.path.splitext(f.filename)[1].lower()
         if ext not in allowed:
             return jsonify(error="ניתן להעלות רק קבצי PNG או JPG"), 400
+
+    # Block stale links and direct requests before saving files or starting AI.
+    try:
+        if not exercise_is_available(course_id, quiz_id):
+            return jsonify(error="תרגול זה אינו פתוח להגשה. בחרו תרגול זמין."), 400
+    except Exception as e:
+        print("EXERCISE AVAILABILITY ERROR:", type(e).__name__, flush=True)
+        return jsonify(error="לא ניתן לבדוק זמינות תרגול. נסו שוב."), 503
 
     quiz_key = make_quiz_key(course_id, group_id, quiz_id)
 
@@ -2054,6 +2143,7 @@ def teacher_exam_upload():
                         "Do not rescale a partially submitted exam to 100."
                     )
                 }, on_conflict="quiz_id").execute()
+                _exam_availability_cache.pop(course_id, None)
 
         return jsonify(
             success=True,
