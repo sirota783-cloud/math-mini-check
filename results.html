@@ -169,8 +169,22 @@ function renderResult(row,credentials,requestVersion) {
   const course = COURSE_LABELS[row.course_id] || row.course_id || "כללי";
   head.append(el("h2","",course+" — תרגול "+String(row.quiz_id??"")));
   if (row.score!==null && row.score!==undefined && row.score!=="") head.append(el("span","score",String(row.score)+" / 100"));
-  card.append(head,el("div","status",STATUS_LABELS[row.status]||String(row.status||"")));
+  card.append(head,el("div","status",row.status === "needs_teacher" && row.can_resubmit === true ?
+    "ממתין לתיקון שלך" : (STATUS_LABELS[row.status]||String(row.status||""))));
   if (row.feedback) card.append(el("div","feedback",String(row.feedback)));
+  if (row.submission_id && row.status === "needs_teacher" &&
+      (row.can_resubmit === true || /^[1-9][0-9]{0,5}$/.test(row.suggested_quiz || ""))) {
+    const fix = el("button","work-button",row.suggested_quiz ? "בדיקת תיקון מספר התרגול" : "תיקון התמונות והגשה מחדש");
+    fix.type="button";
+    fix.addEventListener("click",()=>{
+      const course = String(row.course_id || ""), group = String(row.group_id || "general"), quiz = String(row.quiz_id || "");
+      sessionStorage.setItem("mini_check_current_submission_v2::" + course + "::" + group + "::" + quiz,
+        JSON.stringify({...credentials,submission_id:row.submission_id}));
+      window.location.href = "index.html?course=" + encodeURIComponent(course) +
+        "&group=" + encodeURIComponent(group) + "&quiz=" + encodeURIComponent(quiz);
+    });
+    card.append(fix);
+  }
   if (row.submission_id) {
     const button = el("button","work-button","צפייה בעבודה");
     button.type="button";

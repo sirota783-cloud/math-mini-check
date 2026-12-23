@@ -322,6 +322,9 @@ button:disabled { cursor: not-allowed; opacity: .65; }
 
 #delete_submission { background: #fff3f3; border: 1px solid #c55; }
 #ai_grade, #delete_submission { display: none !important; }
+#content_actions { margin-top: 15px; }
+#content_actions button { margin-top: 8px; }
+#content_actions [hidden], #content_actions[hidden] { display:none !important; }
 
 @media (max-width: 720px) {
   body { padding: 18px 12px 32px; }
@@ -430,10 +433,15 @@ button:disabled { cursor: not-allowed; opacity: .65; }
     <p id="status" aria-live="polite"></p>
 
     <div id="ai_box">
-      <p class="success">העבודה התקבלה. הבדיקה האוטומטית מתחילה כעת.</p>
+      <p class="success">העבודה התקבלה.</p>
       <button id="ai_grade">בדיקה עם AI וקבלת ציון</button>
       <button id="delete_submission">מחיקת ההגשה</button>
       <div id="grade_result" aria-live="polite"></div>
+      <div id="content_actions" hidden>
+        <button type="button" id="correct_exercise" class="primary-button" hidden></button>
+        <button type="button" id="replace_work" class="primary-button" hidden>בחירת תמונות מתוקנות והגשה מחדש</button>
+        <p id="correction_message" role="status" aria-live="polite"></p>
+      </div>
     </div>
   </main>
 </div>
@@ -768,6 +776,74 @@ let lastStudentCode = "";
 let lastPin = "";
 
 
+const actionPanel = document.getElementById("content_actions");
+const correctionButton = document.getElementById("correct_exercise");
+const replaceButton = document.getElementById("replace_work");
+const correctionMessage = document.getElementById("correction_message");
+let suggestedQuiz = "";
+let replacementId = "";
+let contentActionBusy = false;
+
+function setContentActions(data = {}) {
+  replacementId = "";
+  suggestedQuiz = data.status === "needs_teacher" && /^[1-9][0-9]{0,5}$/.test(data.suggested_quiz || "")
+    ? String(data.suggested_quiz) : "";
+  const canReplace = data.status === "needs_teacher" && data.can_resubmit === true;
+  actionPanel.hidden = !suggestedQuiz && !canReplace;
+  correctionButton.hidden = !suggestedQuiz;
+  correctionButton.disabled = false;
+  correctionButton.textContent = suggestedQuiz ? "אישור מעבר לתרגול " + suggestedQuiz : "";
+  replaceButton.hidden = !canReplace;
+  replaceButton.disabled = false;
+  correctionMessage.textContent = "";
+  document.getElementById("submit").textContent = "שליחה ובדיקה";
+}
+
+correctionButton.onclick = async () => {
+  if (!suggestedQuiz || !lastSubmissionId || contentActionBusy) return;
+  const target = suggestedQuiz;
+  if (!window.confirm("האם להעביר את העבודה לתרגול " + target + "? התמונות נשמרות והציון יירשם רק לאחר האישור.")) return;
+  const sid = lastSubmissionId, code = lastStudentCode, pin = lastPin;
+  contentActionBusy = true;
+  correctionButton.disabled = true;
+  replaceButton.disabled = true;
+  correctionMessage.textContent = "מתקן את מספר התרגול...";
+  try {
+    const response = await fetch(API_BASE + "/student/correct-exercise", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({submission_id:sid,student_code:code,pin,quiz_id:target,confirmed:true})
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "לא ניתן לתקן את מספר התרגול.");
+    clearSavedSubmissionState();
+    sessionStorage.setItem("mini_check_current_submission_v2::" + COURSE_ID + "::" + GROUP_ID + "::" + target,
+      JSON.stringify({submission_id:sid,student_code:code,pin}));
+    window.location.href = practiceUrl(COURSE_ID, target);
+  } catch (error) {
+    correctionMessage.className = "error";
+    correctionMessage.textContent = error.message || "שגיאת תקשורת. העבודה נשמרה.";
+    correctionButton.disabled = false;
+    replaceButton.disabled = false;
+  } finally {
+    contentActionBusy = false;
+  }
+};
+
+replaceButton.onclick = () => {
+  if (!lastSubmissionId || contentActionBusy) return;
+  if (!window.confirm("בחרו מחדש את כל התמונות הנכונות של העבודה. ההגשה הקודמת תוחלף רק לאחר שמירת התמונות החדשות.")) return;
+  replacementId = lastSubmissionId;
+  clearSelectedPages();
+  document.getElementById("submit").textContent = "שליחת תמונות מתוקנות ובדיקה";
+  document.getElementById("submit").disabled = !quizAvailable;
+  correctionMessage.className = "";
+  correctionMessage.textContent = "בחרו את כל עמודי העבודה הנכונים ולחצו על כפתור השליחה.";
+  correctionButton.disabled = true;
+  correctionButton.hidden = true;
+  fileInput.scrollIntoView({block:"center",behavior:"smooth"});
+};
+
+
 const STORAGE_KEY =
   "mini_check_current_submission_v2::" +
   COURSE_ID + "::" +
@@ -852,7 +928,10 @@ function restoreSubmissionState() {
 
 
 async function findExistingSubmission() {
-  if (!quizAvailable) return;
+  if (!quizAvailable || contentActionBusy) return;
+  if (replacementId && document.getElementById("student_code").value.trim() === lastStudentCode
+      && document.getElementById("pin").value.trim() === lastPin) return;
+  setContentActions();
 
   const studentCode =
     document.getElementById(
@@ -994,6 +1073,7 @@ async function findExistingSubmission() {
 
     const currentStatus =
       data.status || "submitted";
+    setContentActions(data);
 
     if (currentStatus === "submitted") {
 
@@ -1127,7 +1207,7 @@ function scheduleExistingSubmissionCheck() {
 
 
 function resetSubmissionState() {
-
+  setContentActions();
   clearSavedSubmissionState();
 
   lastSubmissionId = null;
@@ -1168,7 +1248,7 @@ function resetSubmissionState() {
 
 document.getElementById("submit").onclick =
 async () => {
-  if (!quizAvailable) return;
+  if (!quizAvailable || contentActionBusy) return;
 
   const status =
     document.getElementById("status");
@@ -1197,7 +1277,8 @@ async () => {
 
   // Use the sequence shown in the preview, not the FileList's original order.
   const files = selectedPages.map(page => page.file);
-
+  const replacing = replacementId && studentCode === lastStudentCode && pin === lastPin ? replacementId : "";
+  if (replacementId && !replacing) { setContentActions(); return; }
 
   status.className = "";
   status.textContent = "";
@@ -1205,10 +1286,9 @@ async () => {
   gradeResult.className = "";
   gradeResult.textContent = "";
 
-  aiBox.style.display = "none";
+  if (!replacing) aiBox.style.display = "none";
 
-  lastSubmissionId = null;
-
+  if (!replacing) lastSubmissionId = null;
 
   if (
     !studentCode ||
@@ -1283,6 +1363,9 @@ async () => {
   try {
 
     submitButton.disabled = true;
+    contentActionBusy = true;
+    correctionButton.disabled = true;
+    replaceButton.disabled = true;
     lockPageOrder(true);
 
     status.textContent =
@@ -1321,6 +1404,7 @@ async () => {
     );
 
 
+    if (replacing) form.append("replace_submission_id", replacing);
     for (const file of files) {
 
       form.append(
@@ -1355,8 +1439,8 @@ async () => {
 
     if (!response.ok) {
 
-      if (response.status === 409) {
-
+      if (response.status === 409 && !replacing) {
+        contentActionBusy = false;
         await findExistingSubmission();
 
         return;
@@ -1373,6 +1457,7 @@ async () => {
     }
 
 
+    setContentActions();
     lastSubmissionId =
       data.submission_id;
 
@@ -1455,7 +1540,9 @@ async () => {
 
   finally {
 
-    submitButton.disabled = !quizAvailable;
+    contentActionBusy = false;
+    submitButton.disabled = !quizAvailable || Boolean(lastSubmissionId && !replacementId);
+    if (replacementId) replaceButton.disabled = false;
     lockPageOrder(false);
 
   }
@@ -1650,13 +1737,13 @@ async () => {
   try {
 
     button.disabled = true;
-
+    contentActionBusy = true;
 
     gradeResult.className = "";
 
 
     gradeResult.textContent =
-      "הבדיקה מתבצעת. נא להמתין...";
+      "בודקים התאמה לתרגול ואת הפתרונות. נא להמתין...";
 
 
     const response =
@@ -1718,6 +1805,7 @@ async () => {
     }
 
 
+    setContentActions(data);
     if (
       data.status === "graded" &&
       data.score !== null &&
@@ -1804,7 +1892,8 @@ async () => {
 
     button.textContent =
       "נסה שוב בדיקה עם AI";
-
+  } finally {
+    contentActionBusy = false;
   }
 
 };
