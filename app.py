@@ -1093,7 +1093,7 @@ async function loadSubmissions() {
 
 @app.get("/health")
 def health():
-    return {"ok": True, "submission_content_check_version": 1}
+    return {"ok": True, "submission_content_check_version": 1, "review_delete_version": 1}
 
 
 # ==========================================================
@@ -2687,6 +2687,143 @@ def teacher_manage_submissions():
 
     return jsonify(ok=True, deleted=count, warnings=warnings)
 
+
+
+# Dedicated status-scoped deletion. The existing course-wide deletion route
+# remains unchanged. This route never accepts arbitrary submission IDs.
+REVIEW_DELETE_LIMIT = 100
+
+
+def _review_delete_snapshot(course_id, quiz_id, include_provisional):
+    rows = []
+    excluded_provisional = 0
+    excluded_student = 0
+    offset = 0
+    while True:
+        batch = (sb.table("mini_check_submissions")
+                 .select("id,student_code,quiz_id,status,score,feedback,file_path,created_at")
+                 .eq("status", "needs_teacher")
+                 .like("quiz_id", "v2::" + course_id + "::%")
+                 .order("id").range(offset, offset + 499).execute().data or [])
+        for row in batch:
+            parts = split_quiz_key(row.get("quiz_id"))
+            if (row.get("status") != "needs_teacher" or parts.get("course_id") != course_id
+                    or (quiz_id != "ALL" and parts.get("quiz_id") != quiz_id)):
+                continue
+            message = str(row.get("feedback") or "")
+            # Exclude pending student corrections, including any malformed
+            # correction notice; never treat a suggestion as teacher work.
+            if message.startswith((CORRECTION_PREFIX, REPLACEMENT_PREFIX)):
+                excluded_student += 1
+                continue
+            if row.get("score") is not None and not include_provisional:
+                excluded_provisional += 1
+                continue
+            rows.append(row)
+        if len(batch) < 500:
+            break
+        offset += 500
+        if offset >= 10000:
+            raise ValueError("יש לצמצם את הבחירה לתרגול אחד.")
+    # Hash the exact records, not merely their count. A newly submitted,
+    # edited or regraded work requires a fresh preview.
+    snapshot = hashlib.sha256(json.dumps(
+        [course_id, quiz_id, include_provisional, rows],
+        sort_keys=True, ensure_ascii=False, default=str
+    ).encode("utf-8")).hexdigest()
+    return rows, excluded_provisional, excluded_student, snapshot
+
+
+def _delete_review_row(row):
+    query = (sb.table("mini_check_submissions").delete()
+             .eq("id", row["id"]).eq("status", "needs_teacher")
+             .eq("quiz_id", row["quiz_id"]).eq("student_code", row["student_code"]))
+    # Compare-and-delete the exact reviewed state. If grading or a student
+    # correction wins the race, the row must NOT be deleted.
+    for field in ("score", "feedback", "created_at", "file_path"):
+        value = row.get(field)
+        if value is None:
+            query = query.is_(field, "null")
+        elif isinstance(value, (list, dict)):
+            query = query.eq(field, json.dumps(value, ensure_ascii=False))
+        else:
+            query = query.eq(field, value)
+    return query.execute().data or []
+
+
+@app.post("/teacher/submissions/delete-review")
+def teacher_delete_review():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict) or not teacher_password_ok(
+        str(data.get("teacher_password") or "").strip()
+    ):
+        return jsonify(error="יש להיכנס כמרצה"), 403
+    course_id = str(data.get("course_id") or "").strip().upper()
+    quiz_id = str(data.get("quiz_id") or "ALL").strip()
+    include_provisional = data.get("include_provisional") is True
+    action = data.get("action")
+    if not valid_exam_course(course_id) or course_id == "ALL":
+        return jsonify(error="יש לבחור קורס מסוים"), 400
+    if quiz_id != "ALL" and not valid_exam_number(quiz_id):
+        return jsonify(error="מספר תרגול לא תקין"), 400
+    if action not in ("preview", "delete"):
+        return jsonify(error="פעולה לא תקינה"), 400
+    try:
+        rows, excluded_provisional, excluded_student, snapshot = _review_delete_snapshot(
+            course_id, quiz_id, include_provisional)
+    except Exception as error:
+        print("REVIEW DELETE PREVIEW ERROR:", type(error).__name__, flush=True)
+        return jsonify(error="לא ניתן לבדוק את העבודות למחיקה. נסו לצמצם את הבחירה."), 503
+    count = len(rows)
+    provisional = sum(row.get("score") is not None for row in rows)
+    if action == "preview":
+        return no_cache_json(ok=True, count=count, provisional=provisional,
+                             excluded_provisional=excluded_provisional,
+                             excluded_student=excluded_student, snapshot=snapshot,
+                             limit=REVIEW_DELETE_LIMIT,
+                             works=[{"student_code": row.get("student_code"),
+                                     "quiz_id": split_quiz_key(row["quiz_id"])["quiz_id"],
+                                     "score": row.get("score"), "created_at": row.get("created_at")}
+                                    for row in rows[:REVIEW_DELETE_LIMIT]])
+    if not count or count > REVIEW_DELETE_LIMIT:
+        return jsonify(error="אין עבודות למחיקה או שהבחירה גדולה מדי. בצעו בדיקה מחדש."), 409
+    if (type(data.get("expected_count")) is not int or count != data["expected_count"]
+            or data.get("snapshot") != snapshot
+            or data.get("confirmation") != "DELETE REVIEW " + course_id + "/" + quiz_id):
+        return jsonify(error="הבחירה השתנתה או שלא אושרה. יש לבדוק מחדש ולאשר במפורש."), 409
+
+    deleted, skipped, failed = 0, 0, 0
+    paths = set()
+    warnings = []
+    for row in rows:
+        try:
+            removed = _delete_review_row(row)
+            if not removed:
+                skipped += 1
+                continue
+            deleted += 1
+            # Delete images only AFTER an acknowledged conditional database
+            # deletion. Preserve existing AI usage/audit events when possible.
+            for record in removed:
+                paths.update(submission_image_paths(record.get("file_path")))
+                paths.add(review_marker_path(record["id"]))
+        except Exception as error:
+            failed += 1
+            print("REVIEW DELETE ROW ERROR:", type(error).__name__, flush=True)
+    if failed:
+        warnings.append(f"{failed} עבודות לא אושרו כמחוקות עקב שגיאת שרת; רעננו ובדקו מחדש.")
+    if skipped:
+        warnings.append(f"{skipped} עבודות השתנו מאז הבדיקה ולא נמחקו.")
+    if paths:
+        try:
+            ordered = sorted(paths)
+            for start in range(0, len(ordered), 100):
+                sb.storage.from_("mini-check-files").remove(ordered[start:start + 100])
+        except Exception as error:
+            print("REVIEW DELETE STORAGE ERROR:", type(error).__name__, flush=True)
+            warnings.append("ייתכן שקבצים של עבודות שנמחקו נשארו באחסון.")
+    return no_cache_json(ok=not warnings, deleted=deleted, skipped=skipped,
+                         failed=failed, warnings=warnings)
 
 
 # Explicit, teacher-only reset of submitted work and student registrations.

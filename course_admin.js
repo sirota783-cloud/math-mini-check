@@ -81,14 +81,19 @@
     );
     applyCourseList();
 
-    const selector = $("delete_course_select");
-    if (selector) {
+    for (const id of ["delete_course_select", "review_delete_course_select"]) {
+      const selector = $(id);
+      if (!selector) continue;
       const previous = selector.value;
       selector.replaceChildren(
-        ...courses.map(c => option(c.course_id, c.display_name))
+        ...courses.filter(c => c.course_id !== "ALL").map(c => option(c.course_id, c.display_name))
       );
       if (courses.some(c => c.course_id === previous))
         selector.value = previous;
+      else if (id === "review_delete_course_select" && courses.some(c => c.course_id === "MATH"))
+        selector.value = "MATH";
+      if (previous !== selector.value && typeof selector.onchange === "function")
+        selector.onchange();
     }
   }
 
@@ -99,6 +104,155 @@
     if (!Array.isArray(result.courses))
       throw new Error("רשימת הקורסים אינה זמינה");
     setCourses(result.courses);
+  }
+
+  function insertReviewDelete(panel) {
+    const section = make("details", undefined, {
+      marginTop: "24px", padding: "13px", border: "1px solid #e7c7af",
+      borderRadius: "10px"
+    });
+    section.id = "review_delete_panel";
+    section.append(make("summary", "מחיקת עבודות הממתינות לבדיקת מרצה", {
+      color: "#994b21", fontWeight: "bold", cursor: "pointer"
+    }), make("p",
+      "מחיקה רק בקורס ובתרגול שנבחרו. עבודות שנבדקו או ממתינות לתיקון הסטודנט נשמרות. כברירת מחדל גם עבודות עם ציון זמני נשמרות."
+    ));
+
+    const course = make("select");
+    course.id = "review_delete_course_select";
+    course.setAttribute("aria-label", "קורס");
+    const quiz = make("select");
+    quiz.id = "review_delete_quiz_select";
+    quiz.setAttribute("aria-label", "תרגול");
+    quiz.append(option("ALL", "כל התרגולים בקורס"));
+    for (let i = 1; i <= 30; i++) quiz.append(option(String(i), "תרגול " + i));
+    const picker = make("div", undefined, {
+      display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))",
+      gap: "10px", margin: "12px 0"
+    });
+    picker.append(course, quiz);
+    const include = make("input", undefined, {width: "auto", margin: "0"});
+    include.type = "checkbox";
+    include.id = "review_delete_provisional";
+    include.checked = false;
+    const checkLabel = make("label", undefined, {
+      display: "flex", gap: "8px", alignItems: "center", margin: "10px 0"
+    });
+    checkLabel.append(include, make("span", "כלול עבודות עם ציון זמני (הציון יימחק)"));
+    const previewBtn = make("button", "בדיקת עבודות הממתינות לבדיקת מרצה");
+    previewBtn.id = "review_delete_preview";
+    previewBtn.type = "button";
+    const executeBtn = make("button", "מחיקת העבודות ברשימה", {
+      background: "#b63e45", marginTop: "8px"
+    });
+    executeBtn.type = "button";
+    executeBtn.id = "review_delete_execute";
+    executeBtn.disabled = true;
+    const status = make("p");
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    status.id = "review_delete_status";
+    const list = make("ul", undefined, {
+      maxHeight: "260px", overflowY: "auto", paddingInlineStart: "26px",
+      lineHeight: "1.7", overflowWrap: "anywhere"
+    });
+    list.id = "review_delete_list";
+    list.hidden = true;
+    section.append(picker, checkLabel, previewBtn, status, list, executeBtn);
+    panel.append(section);
+
+    let selected = null;
+    function invalidate() {
+      selected = null;
+      executeBtn.disabled = true;
+      list.replaceChildren();
+      list.hidden = true;
+      mark(status, "");
+    }
+    function busy(value) {
+      for (const el of [course, quiz, include, previewBtn]) el.disabled = value;
+      executeBtn.disabled = value || !selected;
+    }
+    function scope() {
+      return {course_id: course.value, quiz_id: quiz.value,
+        include_provisional: include.checked};
+    }
+    course.onchange = quiz.onchange = include.onchange = invalidate;
+
+    previewBtn.onclick = async () => {
+      invalidate();
+      const chosen = scope();
+      if (!chosen.course_id) {
+        mark(status, "יש לבחור קורס.", true);
+        return;
+      }
+      busy(true);
+      mark(status, "בודק את העבודות...");
+      try {
+        const result = await api("/teacher/submissions/delete-review", {
+          ...chosen, action: "preview", teacher_password: teacherPassword()
+        });
+        if (JSON.stringify(chosen) !== JSON.stringify(scope())) {
+          invalidate();
+          mark(status, "הבחירה השתנתה. יש לבדוק מחדש.", true);
+          return;
+        }
+        mark(status, "למחיקה: " + result.count + " (כולל " + result.provisional +
+          " עם ציון זמני). נשמרות: " + result.excluded_provisional +
+          " עם ציון זמני ו-" + result.excluded_student + " הממתינות לתיקון הסטודנט." +
+          (result.count > result.limit ? " יש לצמצם את הבחירה לתרגול אחד." : ""),
+          result.count > result.limit);
+        for (const work of result.works || []) {
+          list.append(make("li", String(work.student_code || "") +
+            " | תרגול " + work.quiz_id + " | " +
+            (work.score == null ? "ללא ציון" : "ציון זמני: " + work.score) +
+            (work.created_at ? " | " + new Date(work.created_at).toLocaleString("he-IL") : "")));
+        }
+        list.hidden = !list.children.length;
+        if (result.count > 0 && result.count <= result.limit &&
+            result.snapshot && result.works?.length === result.count)
+          selected = {...chosen, count: result.count, snapshot: result.snapshot,
+            provisional: result.provisional};
+      } catch (error) {
+        mark(status, error.message, true);
+      } finally {
+        busy(false);
+      }
+    };
+
+    executeBtn.onclick = async () => {
+      if (!selected) return;
+      const current = selected;
+      if (Object.entries(scope()).some(([key, value]) => current[key] !== value)) {
+        invalidate();
+        mark(status, "הבחירה השתנתה. יש לבדוק מחדש.", true);
+        return;
+      }
+      const phrase = "DELETE REVIEW " + current.course_id + "/" + current.quiz_id;
+      const typed = window.prompt(
+        "מחיקה לצמיתות של " + current.count + " עבודות והתמונות שלהן (" +
+        current.provisional + " עם ציון זמני). לאישור הקלידו: " + phrase, "");
+      if (typed !== phrase) {
+        mark(status, "המחיקה בוטלה. לא נמחקו עבודות.", true);
+        return;
+      }
+      invalidate();
+      busy(true);
+      mark(status, "מוחק את העבודות שאושרו...");
+      try {
+        const result = await api("/teacher/submissions/delete-review", {
+          ...current, action: "delete", expected_count: current.count,
+          teacher_password: teacherPassword(), confirmation: typed
+        });
+        mark(status, "נמחקו " + result.deleted + " עבודות. " +
+          (result.warnings || []).join(" "), !result.ok);
+        $("load")?.click();
+      } catch (error) {
+        mark(status, error.message + " יש לבדוק מחדש.", true);
+      } finally {
+        busy(false);
+      }
+    };
   }
 
   function insertAdminTools() {
@@ -180,6 +334,8 @@
       picker, previewButton, deleteButton, deleteStatus
     );
 
+
+    insertReviewDelete(panel);
 
     // Full reset is separate from ordinary course-scoped work deletion.
     const resetSection = make("details", undefined, {
