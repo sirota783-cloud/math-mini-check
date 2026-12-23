@@ -457,7 +457,9 @@
       borderRadius: "12px"
     });
     panel.id = "exam_status_panel";
-    const button = make("button", "בדיקת קבצים לתרגולים 1–5 (MATH)");
+    const count = 10;
+    const expectedCodes = Array.from({length: count}, (_, i) => `MATH-${i + 1}`);
+    const button = make("button", `בדיקת קבצים לתרגולים 1–${count} (MATH)`);
     button.type = "button";
     const status = make("p");
     status.setAttribute("role", "status");
@@ -479,8 +481,9 @@
       status.textContent = "בודק...";
       try {
         const result = await api("/teacher/exams/status", {teacher_password: pass});
-        if (!Array.isArray(result.exams) || result.exams.length !== 5)
-          throw new Error("תשובה לא מלאה מהשרת");
+        if (!Array.isArray(result.exams) || result.exams.length !== count ||
+            expectedCodes.some((code, i) => result.exams[i]?.exam_code !== code))
+          throw new Error("תשובה לא מלאה מהשרת. יש להמתין לעדכון השרת ולנסות שוב.");
         let ready = 0;
         for (const exam of result.exams) {
           const good = exam.file_status === "present" && exam.rubric_status === "present";
@@ -518,7 +521,7 @@
           }
           list.append(card);
         }
-        mark(status, ready + " מתוך 5 תרגולים עם קובץ והנחיות בדיקה קיימים.", ready !== 5);
+        mark(status, ready + ` מתוך ${count} תרגולים עם קובץ והנחיות בדיקה קיימים.`, ready !== count);
         list.append(make("p", "כדי לוודא שהקובץ כולל את הפתרונות ומחוון הניקוד, פתחו אותו ובדקו את תוכנו. הבדיקה אינה בודקת ציון או הפעלת AI.",
           {fontSize: "13px", color: "#526c7c"}));
       } catch (error) {

@@ -1918,12 +1918,12 @@ def teacher_file_url():
 
 @app.post("/teacher/exams/status")
 def teacher_exams_status():
-    """Read-only check of the five preparation assignments."""
+    """Read-only check of the ten preparation assignments."""
     d = request.get_json(silent=True) or {}
     if not teacher_password_ok(str(d.get("teacher_password", "")).strip()):
         return jsonify(error="Invalid teacher password"), 403
 
-    keys = [make_quiz_key("MATH", "general", str(n)) for n in range(1, 6)]
+    keys = [make_quiz_key("MATH", "general", str(n)) for n in range(1, 11)]
     try:
         rubric_rows = (sb.table("mini_check_rubrics")
                        .select("quiz_id,rubric").in_("quiz_id", keys)
