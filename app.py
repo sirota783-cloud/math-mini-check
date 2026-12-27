@@ -283,6 +283,36 @@ def no_cache_json(**kwargs):
     return response
 
 
+# Shared by ordinary grading and grading after identifying a different variant.
+UNANSWERED_QUESTION_POLICY = """
+Distinguish unanswered work from actual evidence of a missing or unreadable
+page. If an entire question or subquestion has no visible answer, treat it as
+unanswered: award 0 for it, grade all other visible work, and return the numeric
+total out of 100 (never rescale). A gap in question numbering, a jump from the
+end of question 4 directly to question 6, blank space, or an unfinished solution
+is not by itself evidence of a missing upload or a reason for teacher review.
+Do not speculate that unseen work was completed elsewhere. Mention unanswered
+questions and their zero credit in Hebrew feedback. Do not reduce confidence
+solely because a student answered only some questions.
+Request teacher review for specific independent evidence, such as a cropped
+solution, a torn-off continuation or explicitly missing numbered photo/page,
+unreadable handwriting that affects grading, ambiguous correspondence of
+written answers to exam questions, insufficient grading confidence, or another
+real uncertainty. Distinguish an unfinished mathematical argument from an
+image that physically cuts off written work.
+For every response include review_flags, an array containing zero or more of:
+"unreadable", "missing_page_evidence", "ambiguous_answers", "low_confidence",
+"other_uncertainty". Use [] when no independent review reason exists.
+The special sole flag ["unanswered_only"] means the visible submitted work can
+be graded reliably and the only concern is that some answers are absent; it
+must never be combined with or used instead of an independent issue. In this
+case return a numeric grade, needs_teacher=false, and teacher_review_reason="".
+If any genuine uncertainty exists, set needs_teacher=true, do not use
+"unanswered_only", and explain the specific evidence in teacher_review_reason.
+Do not guess unclear handwriting or count illegibility itself as a math error.
+"""
+
+
 def openai_grade(problem, rubric_text, image_bytes, exam_file=None):
     if not OPENAI_API_KEY:
         raise RuntimeError("OPENAI_API_KEY is not configured")
@@ -326,6 +356,8 @@ Never rescale the submitted part to 100.
 Do not invent answers that are not visible in the student's work.
 Accept any mathematically valid solution method.
 
+{UNANSWERED_QUESTION_POLICY}
+
 Return ONLY one JSON object with these keys:
 work_match: exactly one of "match", "mismatch", "mixed", "unrelated", "unclear",
 match_confidence: number from 0 to 1, confidence in the classification above,
@@ -334,6 +366,7 @@ score: numeric score from 0 to 100, or null when not a confident match,
 feedback: short feedback for the student in Hebrew,
 confidence: number from 0 to 1,
 needs_teacher: true or false,
+review_flags: an array of review reason categories as defined above,
 errors: an array of localized annotations corresponding to the feedback. Each item has page (use the explicitly numbered STUDENT PAGE image, never the official exam), x, y, width, height (percentages 0–100 measured from the top-left of that image; a tight box around the relevant handwritten expression or statement), kind ("error" for an incorrect statement, "omission" for missing justification), and label (short explanation in Hebrew).
 teacher_review_reason: a short, specific explanation in Hebrew when
 needs_teacher is true; otherwise an empty string.
@@ -343,12 +376,10 @@ ANNOTATION RULES:
 - When a deduction is for an incomplete proof, missing justification, or an unsupported but correct conclusion, use kind="omission". Anchor it to the visible conclusion or step that needs the extra justification, NOT to unrelated correct work. Begin the Hebrew label with "חסר נימוק:" and explain exactly what must be added. For example, if both partial limits are right but exhaustion of all subsequences was not justified, anchor the annotation to the written set of partial limits. An omission marker does not mean that the marked formula is wrong.
 - Keep the coordinates close to the handwriting so an underline can sit below the text. Never fabricate a location, underline empty areas, or mark a correct statement as a mathematical error. If an entire answer is absent or no reliable anchor exists, explain it in feedback without a marker. Return [] only when no localized annotation is justified. Do not change the score merely to create a marker.
 
-Set needs_teacher=true if handwriting is unclear, pages seem missing,
-the correspondence between answers and questions is ambiguous,
-or you are not sufficiently confident.
-When needs_teacher=true, never leave teacher_review_reason empty. State exactly
-which question, handwriting passage, missing page, or ambiguity the teacher
-should inspect.
+Set needs_teacher=true only for a specific independent review reason described
+above. Absence of an answer alone is not such a reason. When needs_teacher=true,
+never leave teacher_review_reason empty. State exactly which handwriting passage,
+image defect, or ambiguity the teacher should inspect and the evidence for it.
 """
 
     content = [
@@ -447,6 +478,20 @@ def normalize_ai_grade(result, page_count):
             score = int(score)
     except (TypeError, ValueError, OverflowError):
         score = None
+
+    # A model may accidentally set needs_teacher despite explicitly identifying
+    # absence of answers as its only concern. Honor that explicit classification
+    # only with a valid numeric score and sufficient confidence. Unclassified,
+    # mixed, unreadable, or otherwise uncertain cases retain the review status.
+    review_flags = result.get("review_flags")
+    if (review_flags == ["unanswered_only"]
+            and score is not None and confidence >= AUTO_GRADE_CONFIDENCE):
+        needs_teacher = False
+        teacher_review_reason = ""
+    elif isinstance(review_flags, list) and review_flags:
+        # Never bypass independent review evidence, even when the boolean
+        # returned by the model is accidentally false.
+        needs_teacher = True
 
     raw_markers = result.get("errors")
     markers = normalize_review_markers(raw_markers, page_count)
@@ -621,10 +666,14 @@ using ONLY that exam's rubric, missing answers receive zero, accept any valid
 method, do not rescale, and flag uncertain grading for a teacher. No grade will
 be published before the student confirms. Never reveal another exam's questions,
 solutions or teacher instructions in any feedback.
+
+""" + UNANSWERED_QUESTION_POLICY + """
+
 Return only JSON: matched_quiz (string number or null), work_match ("match" if
 unique match, "mixed", "unrelated", or "unclear"), match_confidence (0..1),
 unrelated_pages (integer page numbers), score (0..100 or null), feedback (Hebrew),
 confidence (grading confidence 0..1), needs_teacher (boolean),
+review_flags (array of review reason categories as defined above),
 teacher_review_reason (Hebrew), errors (array of page, x, y, width, height,
 kind "error" or "omission", label in Hebrew; coordinates percentages on STUDENT
 PAGE only; do not invent locations; missing justification is an omission).
@@ -1093,7 +1142,8 @@ async function loadSubmissions() {
 
 @app.get("/health")
 def health():
-    return {"ok": True, "submission_content_check_version": 1, "review_delete_version": 1}
+    return {"ok": True, "submission_content_check_version": 1, "review_delete_version": 1,
+            "unanswered_question_grading_version": 1}
 
 
 # ==========================================================
