@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>התוצאות שלי</title>
+<script src="student-feedback.js?v=1"></script>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:linear-gradient(135deg,#faf6e9,#e7f4f7);min-height:100vh;color:#173448;font:16px Arial,sans-serif;line-height:1.5}
@@ -26,6 +27,7 @@ button:focus-visible,input:focus-visible{outline:3px solid #247f9b;outline-offse
 .result h2{margin:0;font-size:18px}
 .score{font-weight:bold;color:#176c39;font-size:22px;direction:ltr;unicode-bidi:isolate}
 .feedback{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;margin:12px 0}
+.student-feedback-formula{display:inline-block;direction:ltr;unicode-bidi:isolate;max-width:100%;white-space:normal;overflow-wrap:anywhere;vertical-align:baseline}.student-feedback-formula mjx-container{max-width:100%;overflow-x:auto;overflow-y:hidden;vertical-align:middle}
 .status{color:#5b707b}.error{color:#a52127}
 .work-button{width:100%;margin-top:12px}
 .work{margin-top:16px}
@@ -62,7 +64,7 @@ button:focus-visible,input:focus-visible{outline:3px solid #247f9b;outline-offse
 <script>
 const API = "https://math-mini-check.onrender.com";
 const COURSE_LABELS = {MATH:"מתמטיקה — קורס הכנה",DISCRETE:"מתמטיקה בדידה",general:"כללי",TEST1812:"קורס ניסיון"};
-const STATUS_LABELS = {graded:"נבדק",submitted:"טרם נבדק",grading:"בבדיקה",needs_teacher:"לבדיקת מרצה",error:"שגיאה בבדיקה"};
+const STATUS_LABELS = {graded:"נבדק",checked:"נבדק",submitted:"טרם נבדק",grading:"בבדיקה",needs_teacher:"לבדיקת מרצה",error:"שגיאה בבדיקה"};
 const form = document.getElementById("login");
 const codeInput = document.getElementById("student_code");
 const pinInput = document.getElementById("pin");
@@ -171,7 +173,11 @@ function renderResult(row,credentials,requestVersion) {
   if (row.score!==null && row.score!==undefined && row.score!=="") head.append(el("span","score",String(row.score)+" / 100"));
   card.append(head,el("div","status",row.status === "needs_teacher" && row.can_resubmit === true ?
     "ממתין לתיקון שלך" : (STATUS_LABELS[row.status]||String(row.status||""))));
-  if (row.feedback) card.append(el("div","feedback",String(row.feedback)));
+  if (row.feedback) {
+    const feedback = el("div","feedback");
+    StudentFeedback.render(feedback, row.feedback);
+    card.append(feedback);
+  }
   if (row.submission_id && row.status === "needs_teacher" &&
       (row.can_resubmit === true || /^[1-9][0-9]{0,5}$/.test(row.suggested_quiz || ""))) {
     const fix = el("button","work-button",row.suggested_quiz ? "בדיקת תיקון מספר התרגול" : "תיקון התמונות והגשה מחדש");

@@ -5,8 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
 <title>בדיקת תרגול קצר</title>
+<script src="student-feedback.js?v=1"></script>
 
 <style>
+.student-feedback-formula{display:inline-block;direction:ltr;unicode-bidi:isolate;max-width:100%;white-space:normal;overflow-wrap:anywhere;vertical-align:baseline}.student-feedback-formula mjx-container{max-width:100%;overflow-x:auto;overflow-y:hidden;vertical-align:middle}
 :root {
   --ink: #173653;
   --muted: #60768a;
@@ -1125,20 +1127,11 @@ async function findExistingSubmission() {
       gradeResult.className =
         "success";
 
-      gradeResult.innerHTML =
-        "ציון: <strong>" +
-        escapeHtml(
-          data.score
-        ) +
-        "</strong>" +
-        (
-          data.feedback
-          ? "<br>הערה: " +
-            escapeHtml(
-              data.feedback
-            )
-          : ""
-        );
+      gradeResult.innerHTML = "ציון: <strong>" + escapeHtml(data.score) + "</strong>";
+      if (data.feedback) {
+        gradeResult.append(document.createElement("br"), document.createTextNode("הערה: "));
+        StudentFeedback.append(gradeResult, data.feedback);
+      }
 
       return;
     }
@@ -1172,9 +1165,7 @@ async function findExistingSubmission() {
     gradeResult.className =
       "error";
 
-    gradeResult.textContent =
-      data.feedback ||
-      "העבודה דורשת בדיקת מרצה.";
+    StudentFeedback.render(gradeResult, data.feedback || "העבודה דורשת בדיקת מרצה.");
 
     aiButton.disabled = true;
     aiButton.textContent =
@@ -1816,26 +1807,16 @@ async () => {
         "success";
 
 
-      gradeResult.innerHTML =
-        "הבדיקה הסתיימה.<br>" +
-
-        "ציון: <strong>" +
-        data.score +
-        "</strong>" +
-
-        (
-          data.feedback
-          ? "<br>הערה: " +
-            escapeHtml(
-              data.feedback
-            )
-          : ""
-        ) +
-
-        '<br><br>' +
-        '<a href="results.html">' +
-        'מעבר לתוצאות שלי' +
-        '</a>';
+      gradeResult.innerHTML = "הבדיקה הסתיימה.<br>ציון: <strong>" +
+        escapeHtml(data.score) + "</strong>";
+      if (data.feedback) {
+        gradeResult.append(document.createElement("br"), document.createTextNode("הערה: "));
+        StudentFeedback.append(gradeResult, data.feedback);
+      }
+      const resultsLink = document.createElement("a");
+      resultsLink.href = "results.html";
+      resultsLink.textContent = "מעבר לתוצאות שלי";
+      gradeResult.append(document.createElement("br"), document.createElement("br"), resultsLink);
 
 
       button.textContent =
@@ -1859,9 +1840,7 @@ async () => {
         "error";
 
 
-      gradeResult.textContent =
-        data.feedback ||
-        "העבודה דורשת בדיקת מרצה.";
+      StudentFeedback.render(gradeResult, data.feedback || "העבודה דורשת בדיקת מרצה.");
 
       button.textContent =
         "הבדיקה הסתיימה";
